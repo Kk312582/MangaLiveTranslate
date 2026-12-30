@@ -12,6 +12,12 @@ interface TranslationEngine : Closeable {
 
     val engineName: String
 
+    data class DownloadProgress(
+        val message: String,
+        val percent: Int? = null,
+        val isPausedOrWaiting: Boolean = false
+    )
+
     sealed interface ModelStatus {
         data object Ready : ModelStatus
         data object NotDownloaded : ModelStatus
@@ -24,7 +30,16 @@ interface TranslationEngine : Closeable {
      * Downloads or prepares the offline translation model if not already present.
      * After this completes once (~30 MB for ML Kit ja->en), translation runs 100% offline.
      */
-    suspend fun ensureModelDownloaded(allowCellular: Boolean): Result<Unit>
+    suspend fun ensureModelDownloaded(
+        allowCellular: Boolean,
+        onProgress: (DownloadProgress) -> Unit = {}
+    ): Result<Unit>
+
+    /**
+     * Clears any stuck/partial download queue and deletes local model files so the user can
+     * restart cleanly.
+     */
+    suspend fun resetModel(): Result<Unit> = Result.success(Unit)
 
     /**
      * Translates a single Japanese text snippet to English using the local offline model.

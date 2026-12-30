@@ -4,13 +4,14 @@
     <string name="app_subtitle">Offline Japanese → English Manga Overlay</string>
 
     <string name="section_setup">Setup &amp; Offline Readiness</string>
+    <string name="section_glossary">Custom Glossary &amp; Import / Export</string>
     <string name="section_settings">Reader &amp; Scroll Settings</string>
 
     <string name="label_overlay_permission">Display Over Other Apps</string>
     <string name="label_notifications_permission">Notifications</string>
     <string name="label_offline_model">Offline ja→en Pack (~30 MB)</string>
     <string name="label_ocr_bundled">Bundled Japanese OCR (16.0.1) is built in — zero download needed.</string>
-    <string name="label_play_services_note">Translation uses Google ML Kit On-Device (17.0.3) via a swappable TranslationEngine interface. If Play Services is disabled, enable it once for the ~30 MB pack—or swap in ONNX/Opus-MT.</string>
+    <string name="label_play_services_note">If a download hangs, check that Google Play Services &amp; Download Manager are enabled, toggle Allow mobile data ON first, or tap Reset to clear the stuck queue.</string>
 
     <string name="status_granted">Ready</string>
     <string name="status_needed">Required</string>
@@ -18,16 +19,31 @@
 
     <string name="btn_grant">Grant</string>
     <string name="btn_download_pack">Download</string>
+    <string name="btn_reset">Reset</string>
+    <string name="btn_test_translate">Test Offline</string>
     <string name="btn_recheck">Check</string>
     <string name="btn_retry">Retry</string>
+    <string name="btn_import_json">Import JSON</string>
+    <string name="btn_export_json">Export JSON</string>
+    <string name="btn_clear">Clear</string>
     <string name="btn_start_service">Start Live Translation</string>
     <string name="btn_stop_service">Stop Live Translation</string>
 
     <string name="model_checking">Checking local pack…</string>
     <string name="model_ready">Downloaded (100% offline ready)</string>
     <string name="model_not_downloaded">Not downloaded yet</string>
-    <string name="model_downloading">Downloading (~30 MB)…</string>
+    <string name="model_downloading">Starting download (~30 MB)…</string>
+    <string name="model_resetting">Clearing stuck download queue…</string>
+    <string name="model_reset_done">Queue cleared — tap Download to retry</string>
     <string name="model_download_failed">Download failed — check Wi-Fi or Play Services</string>
+
+    <string name="glossary_desc">Import/export custom Japanese→English overrides (names, SFX, recurring lines) as a JSON map. Overrides work offline even without the ML Kit pack.</string>
+    <string name="glossary_count_format">%1$d custom entries saved locally</string>
+    <string name="toast_glossary_imported">Imported %1$d entries offline!</string>
+    <string name="toast_glossary_exported">Exported glossary &amp; cache JSON.</string>
+    <string name="toast_glossary_cleared">Cleared custom glossary entries.</string>
+    <string name="error_glossary_import">Could not import JSON file.</string>
+    <string name="error_glossary_export">Could not export JSON file.</string>
 
     <string name="label_settle_delay">Scroll pause delay</string>
     <string name="label_ms_value">%1$d ms</string>
@@ -56,7 +72,7 @@
 
     <string name="toast_service_started">Overlay active — open your manga reader!</string>
     <string name="toast_model_downloaded">Offline ja→en model ready!</string>
-    <string name="warning_model_missing">Download the ja→en offline pack first for translations to appear.</string>
+    <string name="warning_model_missing">Download the ja→en offline pack (or import glossary entries) first.</string>
     <string name="error_overlay_required">Grant “Display over other apps” permission first.</string>
     <string name="error_projection_denied">Screen capture permission was denied.</string>
     <string name="error_translate_failed">Translation failed. Check offline model pack.</string>

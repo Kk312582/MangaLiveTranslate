@@ -23,21 +23,29 @@ import com.mangalivetranslate.R
 import com.mangalivetranslate.core.AppPreferences
 import com.mangalivetranslate.core.BubbleStyle
 import com.mangalivetranslate.core.MlKitTranslationEngine
+import com.mangalivetranslate.core.ModelDownloadDiagnostics
+import com.mangalivetranslate.core.OfflineGlossaryStore
 import com.mangalivetranslate.core.ScrollSensitivity
 import com.mangalivetranslate.core.TranslationEngine
 import com.mangalivetranslate.databinding.ActivityMainBinding
 import com.mangalivetranslate.service.ScreenTranslateService
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var prefs: AppPreferences
-    private lateinit var translationEngine: TranslationEngine
+    private lateinit var glossaryStore: OfflineGlossaryStore
+    private lateinit var translationEngine: MlKitTranslationEngine
     private lateinit var projectionManager: MediaProjectionManager
 
     private var modelReady = false
     private var isDownloadingModel = false
+    private var downloadJob: Job? = null
 
     private val overlayPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -64,16 +72,35 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+    private val importGlossaryLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) {
+                importGlossaryFromUri(uri)
+            }
+        }
+
+    private val exportGlossaryLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+            if (uri != null) {
+                exportGlossaryToUri(uri)
+            }
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
         prefs = AppPreferences(this)
-        translationEngine = MlKitTranslationEngine()
+        glossaryStore = OfflineGlossaryStore(File(filesDir, "glossary.json"))
+        translationEngine = MlKitTranslationEngine(
+            context = applicationContext,
+            glossaryStore = glossaryStore
+        )
         projectionManager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
 
         bindControls()
+        updateGlossaryUi()
         observeServiceState()
         checkOfflineModelStatus()
     }
@@ -81,9 +108,11 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         updatePermissionStatus()
+        updateNetworkBadge()
     }
 
     override fun onDestroy() {
+        downloadJob?.cancel()
         translationEngine.close()
         super.onDestroy()
     }
@@ -112,6 +141,38 @@ class MainActivity : AppCompatActivity() {
             } else {
                 downloadOfflineModel()
             }
+        }
+
+        // Reset stuck download queue & partial files
+        binding.btnResetModel.setOnClickListener {
+            resetOfflineModel()
+        }
+
+        // Quick-test offline translation
+        binding.btnTestTranslate.setOnClickListener {
+            runQuickTranslationTest()
+        }
+
+        // Allow mobile data switch (moved inside Setup card right below Download)
+        binding.switchAllowCellular.isChecked = prefs.allowCellularDownload
+        binding.switchAllowCellular.setOnCheckedChangeListener { _, isChecked ->
+            prefs.allowCellularDownload = isChecked
+            updateNetworkBadge()
+        }
+
+        // Glossary / Translation memory import & export
+        binding.btnImportGlossary.setOnClickListener {
+            importGlossaryLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+        }
+
+        binding.btnExportGlossary.setOnClickListener {
+            exportGlossaryLauncher.launch("manga_glossary.json")
+        }
+
+        binding.btnClearGlossary.setOnClickListener {
+            glossaryStore.clear()
+            updateGlossaryUi()
+            Toast.makeText(this, R.string.toast_glossary_cleared, Toast.LENGTH_SHORT).show()
         }
 
         // Scroll pause delay slider (250–1000 ms, step 50 ms)
@@ -163,12 +224,6 @@ class MainActivity : AppCompatActivity() {
             prefs.autoTranslateOnStart = isChecked
         }
 
-        // Allow cellular download for one-time ~30 MB model
-        binding.switchAllowCellular.isChecked = prefs.allowCellularDownload
-        binding.switchAllowCellular.setOnCheckedChangeListener { _, isChecked ->
-            prefs.allowCellularDownload = isChecked
-        }
-
         // Main Start / Stop button
         binding.btnStartStop.setOnClickListener {
             if (ScreenTranslateService.isRunning.value) {
@@ -187,17 +242,23 @@ class MainActivity : AppCompatActivity() {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 ScreenTranslateService.isRunning.collect { running ->
                     if (running) {
+                        val fg = ColorStateList.valueOf(Color.WHITE)
                         binding.btnStartStop.text = getString(R.string.btn_stop_service)
                         binding.btnStartStop.setIconResource(R.drawable.ic_stop)
-                        binding.btnStartStop.setBackgroundColor(
+                        binding.btnStartStop.backgroundTintList = ColorStateList.valueOf(
                             ContextCompat.getColor(this@MainActivity, R.color.accent_red)
                         )
+                        binding.btnStartStop.setTextColor(fg)
+                        binding.btnStartStop.iconTint = fg
                     } else {
+                        val fg = ColorStateList.valueOf(Color.parseColor("#052E16"))
                         binding.btnStartStop.text = getString(R.string.btn_start_service)
                         binding.btnStartStop.setIconResource(R.drawable.ic_play)
-                        binding.btnStartStop.setBackgroundColor(
+                        binding.btnStartStop.backgroundTintList = ColorStateList.valueOf(
                             ContextCompat.getColor(this@MainActivity, R.color.accent_emerald)
                         )
+                        binding.btnStartStop.setTextColor(fg)
+                        binding.btnStartStop.iconTint = fg
                     }
                 }
             }
@@ -239,10 +300,33 @@ class MainActivity : AppCompatActivity() {
         binding.btnGrantNotifications.visibility = if (notificationsGranted) View.GONE else View.VISIBLE
     }
 
+    private fun updateNetworkBadge() {
+        val check = ModelDownloadDiagnostics.inspectSystem(this)
+        val gmsLabel = when {
+            !check.playServicesAvailable -> "Play Services missing"
+            !check.playServicesEnabled -> "Play Services disabled"
+            !check.downloadManagerEnabled -> "Download Manager disabled"
+            else -> "System ready"
+        }
+        binding.tvSystemCheck.text = "${check.network.label} · $gmsLabel"
+        val healthy = check.playServicesAvailable &&
+            check.playServicesEnabled &&
+            check.downloadManagerEnabled &&
+            check.network.isConnected
+        binding.tvSystemCheck.setTextColor(
+            ContextCompat.getColor(
+                this,
+                if (healthy) R.color.text_secondary else R.color.accent_amber
+            )
+        )
+    }
+
     private fun checkOfflineModelStatus() {
         binding.tvModelStatus.text = getString(R.string.model_checking)
         binding.progressModel.visibility = View.VISIBLE
+        binding.progressModelLinear.visibility = View.GONE
         binding.btnDownloadModel.isEnabled = false
+        updateNetworkBadge()
 
         lifecycleScope.launch {
             val status = translationEngine.getModelStatus()
@@ -259,10 +343,19 @@ class MainActivity : AppCompatActivity() {
                 }
                 TranslationEngine.ModelStatus.NotDownloaded -> {
                     modelReady = false
-                    binding.tvModelStatus.text = getString(R.string.model_not_downloaded)
-                    binding.tvModelStatus.setTextColor(
-                        ContextCompat.getColor(this@MainActivity, R.color.accent_amber)
-                    )
+                    val existing = ModelDownloadDiagnostics.queryAppDownloads(this@MainActivity)
+                    val stuck = existing.firstOrNull()
+                    if (stuck != null) {
+                        binding.tvModelStatus.text = stuck.statusText
+                        binding.tvModelStatus.setTextColor(
+                            ContextCompat.getColor(this@MainActivity, R.color.accent_amber)
+                        )
+                    } else {
+                        binding.tvModelStatus.text = getString(R.string.model_not_downloaded)
+                        binding.tvModelStatus.setTextColor(
+                            ContextCompat.getColor(this@MainActivity, R.color.accent_amber)
+                        )
+                    }
                     binding.btnDownloadModel.text = getString(R.string.btn_download_pack)
                 }
                 is TranslationEngine.ModelStatus.Error -> {
@@ -280,16 +373,43 @@ class MainActivity : AppCompatActivity() {
     private fun downloadOfflineModel() {
         isDownloadingModel = true
         binding.progressModel.visibility = View.VISIBLE
+        binding.progressModelLinear.visibility = View.VISIBLE
+        binding.progressModelLinear.isIndeterminate = true
         binding.btnDownloadModel.isEnabled = false
+        binding.btnResetModel.isEnabled = true
         binding.tvModelStatus.text = getString(R.string.model_downloading)
         binding.tvModelStatus.setTextColor(
             ContextCompat.getColor(this, R.color.accent_blue)
         )
 
-        lifecycleScope.launch {
-            val result = translationEngine.ensureModelDownloaded(prefs.allowCellularDownload)
+        downloadJob?.cancel()
+        downloadJob = lifecycleScope.launch {
+            val result = translationEngine.ensureModelDownloaded(
+                allowCellular = prefs.allowCellularDownload,
+                onProgress = { progress ->
+                    runOnUiThread {
+                        if (!isDownloadingModel) return@runOnUiThread
+                        binding.tvModelStatus.text = progress.message
+                        binding.tvModelStatus.setTextColor(
+                            ContextCompat.getColor(
+                                this@MainActivity,
+                                if (progress.isPausedOrWaiting) R.color.accent_amber else R.color.accent_blue
+                            )
+                        )
+                        val pct = progress.percent
+                        if (pct != null) {
+                            binding.progressModelLinear.isIndeterminate = false
+                            binding.progressModelLinear.setProgressCompat(pct, true)
+                        } else {
+                            binding.progressModelLinear.isIndeterminate = true
+                        }
+                    }
+                }
+            )
+
             isDownloadingModel = false
             binding.progressModel.visibility = View.GONE
+            binding.progressModelLinear.visibility = View.GONE
             binding.btnDownloadModel.isEnabled = true
 
             result.onSuccess {
@@ -305,8 +425,10 @@ class MainActivity : AppCompatActivity() {
                     Toast.LENGTH_SHORT
                 ).show()
             }.onFailure { err ->
+                if (err is kotlinx.coroutines.CancellationException) return@onFailure
                 modelReady = false
-                binding.tvModelStatus.text = err.localizedMessage ?: getString(R.string.model_download_failed)
+                binding.tvModelStatus.text =
+                    err.localizedMessage ?: getString(R.string.model_download_failed)
                 binding.tvModelStatus.setTextColor(
                     ContextCompat.getColor(this@MainActivity, R.color.accent_red)
                 )
@@ -315,13 +437,116 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun resetOfflineModel() {
+        downloadJob?.cancel()
+        isDownloadingModel = false
+        binding.progressModel.visibility = View.VISIBLE
+        binding.progressModelLinear.visibility = View.GONE
+        binding.btnDownloadModel.isEnabled = false
+        binding.btnResetModel.isEnabled = false
+        binding.tvModelStatus.text = getString(R.string.model_resetting)
+
+        lifecycleScope.launch {
+            translationEngine.resetModel()
+            binding.progressModel.visibility = View.GONE
+            binding.btnDownloadModel.isEnabled = true
+            binding.btnResetModel.isEnabled = true
+            modelReady = false
+            binding.tvModelStatus.text = getString(R.string.model_reset_done)
+            binding.tvModelStatus.setTextColor(
+                ContextCompat.getColor(this@MainActivity, R.color.accent_amber)
+            )
+            binding.btnDownloadModel.text = getString(R.string.btn_download_pack)
+            updateNetworkBadge()
+        }
+    }
+
+    private fun runQuickTranslationTest() {
+        binding.btnTestTranslate.isEnabled = false
+        lifecycleScope.launch {
+            val sample = "こんにちは、元気ですか？"
+            val result = translationEngine.translate(sample)
+            binding.btnTestTranslate.isEnabled = true
+            result.onSuccess { translated ->
+                Toast.makeText(
+                    this@MainActivity,
+                    "$sample → $translated",
+                    Toast.LENGTH_LONG
+                ).show()
+            }.onFailure { err ->
+                Toast.makeText(
+                    this@MainActivity,
+                    err.localizedMessage ?: getString(R.string.warning_model_missing),
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    private fun importGlossaryFromUri(uri: Uri) {
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val content = contentResolver.openInputStream(uri)
+                        ?.bufferedReader(Charsets.UTF_8)
+                        ?.use { it.readText() }
+                        ?: throw IllegalStateException("Could not read selected file.")
+                    glossaryStore.importJson(content).getOrThrow()
+                }
+            }
+            result.onSuccess { count ->
+                updateGlossaryUi()
+                Toast.makeText(
+                    this@MainActivity,
+                    getString(R.string.toast_glossary_imported, count),
+                    Toast.LENGTH_SHORT
+                ).show()
+            }.onFailure { err ->
+                Toast.makeText(
+                    this@MainActivity,
+                    err.localizedMessage ?: getString(R.string.error_glossary_import),
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    private fun exportGlossaryToUri(uri: Uri) {
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val json = glossaryStore.exportJson(translationEngine.cacheSnapshot())
+                    contentResolver.openOutputStream(uri)
+                        ?.bufferedWriter(Charsets.UTF_8)
+                        ?.use { it.write(json) }
+                        ?: throw IllegalStateException("Could not write to selected location.")
+                }
+            }
+            result.onSuccess {
+                Toast.makeText(this@MainActivity, R.string.toast_glossary_exported, Toast.LENGTH_SHORT).show()
+            }.onFailure { err ->
+                Toast.makeText(
+                    this@MainActivity,
+                    err.localizedMessage ?: getString(R.string.error_glossary_export),
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    private fun updateGlossaryUi() {
+        val count = glossaryStore.size()
+        binding.tvGlossaryCount.text = getString(R.string.glossary_count_format, count)
+        binding.btnClearGlossary.visibility = if (count > 0) View.VISIBLE else View.GONE
+    }
+
     private fun requestStartProjection() {
         if (!Settings.canDrawOverlays(this)) {
             Toast.makeText(this, R.string.error_overlay_required, Toast.LENGTH_LONG).show()
             binding.btnGrantOverlay.performClick()
             return
         }
-        if (!modelReady) {
+        if (!modelReady && glossaryStore.size() == 0) {
             Toast.makeText(this, R.string.warning_model_missing, Toast.LENGTH_LONG).show()
         }
         mediaProjectionLauncher.launch(projectionManager.createScreenCaptureIntent())

@@ -7,6 +7,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -42,9 +45,23 @@ jobs:
       - name: Run unit tests and assemble debug APK
         run: ./gradlew testDebugUnitTest assembleDebug --stacktrace
 
-      - name: Upload app-debug.apk
+      - name: Upload app-debug.apk artifact
         uses: actions/upload-artifact@v4
         with:
           name: MangaLiveTranslate-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+      - name: Publish direct APK download release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="latest"
+          gh release delete "$TAG" --yes 2>/dev/null || true
+          git tag -f "$TAG"
+          git push -f origin "$TAG"
+          gh release create "$TAG" app/build/outputs/apk/debug/app-debug.apk \
+            --title "MangaLiveTranslate (Latest Debug APK)" \
+            --notes "Direct APK download (no unzipping or login required). Commit: ${GITHUB_SHA::7}" \
+            --latest

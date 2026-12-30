@@ -33,12 +33,14 @@ import com.mangalivetranslate.core.AppPreferences
 import com.mangalivetranslate.core.FrameDiffDetector
 import com.mangalivetranslate.core.JapaneseOcrEngine
 import com.mangalivetranslate.core.MlKitTranslationEngine
+import com.mangalivetranslate.core.OfflineGlossaryStore
 import com.mangalivetranslate.core.TextRect
 import com.mangalivetranslate.core.TranslationEngine
 import com.mangalivetranslate.overlay.BubbleOverlayView
 import com.mangalivetranslate.overlay.FloatingPillView
 import com.mangalivetranslate.overlay.TranslatedBubble
 import com.mangalivetranslate.ui.MainActivity
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -121,7 +123,11 @@ class ScreenTranslateService : Service(), FloatingPillView.Listener {
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         projectionManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         ocrEngine = JapaneseOcrEngine()
-        translationEngine = MlKitTranslationEngine()
+        val glossaryFile = File(filesDir, "glossary.json")
+        translationEngine = MlKitTranslationEngine(
+            context = applicationContext,
+            glossaryStore = OfflineGlossaryStore(glossaryFile)
+        )
         createNotificationChannel()
     }
 
