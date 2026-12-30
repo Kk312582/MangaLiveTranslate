@@ -31,8 +31,8 @@ import androidx.core.app.NotificationCompat
 import com.mangalivetranslate.R
 import com.mangalivetranslate.core.AppPreferences
 import com.mangalivetranslate.core.FrameDiffDetector
+import com.mangalivetranslate.core.HybridTranslationEngine
 import com.mangalivetranslate.core.JapaneseOcrEngine
-import com.mangalivetranslate.core.MlKitTranslationEngine
 import com.mangalivetranslate.core.OfflineGlossaryStore
 import com.mangalivetranslate.core.TextRect
 import com.mangalivetranslate.core.TranslationEngine
@@ -126,8 +126,9 @@ class ScreenTranslateService : Service(), FloatingPillView.Listener {
         projectionManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         ocrEngine = JapaneseOcrEngine()
         val glossaryFile = File(filesDir, "glossary.json")
-        translationEngine = MlKitTranslationEngine(
+        translationEngine = HybridTranslationEngine(
             context = applicationContext,
+            prefs = prefs,
             glossaryStore = OfflineGlossaryStore(glossaryFile)
         )
         createNotificationChannel()

@@ -4,6 +4,21 @@
     <string name="app_subtitle">Offline Japanese → English Manga Overlay</string>
 
     <string name="section_setup">Setup &amp; Offline Readiness</string>
+    <string name="section_translation_mode">Translation Engine Mode</string>
+    <string name="mode_offline_mlkit">Offline</string>
+    <string name="mode_cloud_translate">Cloud API</string>
+    <string name="mode_gemini_ai">Gemini AI</string>
+    <string name="hint_cloud_api_key">Google Cloud Translation API key</string>
+    <string name="hint_gemini_api_key">Gemini API key (Google AI Studio)</string>
+    <string name="hint_gemini_model">Gemini model ID (e.g. gemini-3.5-flash-lite)</string>
+    <string name="btn_save_test_key">Save &amp; Test</string>
+    <string name="label_fallback_offline">Auto-fallback to Offline ML Kit if online fails</string>
+    <string name="note_api_key_local">API keys stay strictly on your device (never uploaded or committed). Pages are batched into 1 request with 300-entry caching.</string>
+    <string name="mode_status_offline">Using local ML Kit offline pack (0 internet)</string>
+    <string name="mode_status_cloud_ready">Cloud Translate API ready</string>
+    <string name="mode_status_gemini_ready">Gemini AI ready (%1$s)</string>
+    <string name="mode_status_key_missing">Enter an API key above to enable online mode</string>
+
     <string name="section_glossary">Custom Glossary &amp; Import / Export</string>
     <string name="section_settings">Reader &amp; Scroll Settings</string>
 

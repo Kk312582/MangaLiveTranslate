@@ -55,6 +55,39 @@ class AppPreferences(context: Context) {
             prefs.edit().putBoolean(KEY_ROTATE_VERTICAL_BUBBLES, value).apply()
         }
 
+    var translationMode: TranslationMode
+        get() = TranslationMode.fromPrefValue(
+            prefs.getString(KEY_TRANSLATION_MODE, TranslationMode.OFFLINE_MLKIT.prefValue)
+        )
+        set(value) {
+            prefs.edit().putString(KEY_TRANSLATION_MODE, value.prefValue).apply()
+        }
+
+    var googleCloudApiKey: String
+        get() = prefs.getString(KEY_GOOGLE_CLOUD_API_KEY, "").orEmpty().trim()
+        set(value) {
+            prefs.edit().putString(KEY_GOOGLE_CLOUD_API_KEY, value.trim()).apply()
+        }
+
+    var geminiApiKey: String
+        get() = prefs.getString(KEY_GEMINI_API_KEY, "").orEmpty().trim()
+        set(value) {
+            prefs.edit().putString(KEY_GEMINI_API_KEY, value.trim()).apply()
+        }
+
+    var geminiModel: String
+        get() = prefs.getString(KEY_GEMINI_MODEL, DEFAULT_GEMINI_MODEL).orEmpty().trim()
+            .ifEmpty { DEFAULT_GEMINI_MODEL }
+        set(value) {
+            prefs.edit().putString(KEY_GEMINI_MODEL, value.trim().ifEmpty { DEFAULT_GEMINI_MODEL }).apply()
+        }
+
+    var fallbackToOffline: Boolean
+        get() = prefs.getBoolean(KEY_FALLBACK_TO_OFFLINE, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_FALLBACK_TO_OFFLINE, value).apply()
+        }
+
     companion object {
         private const val PREFS_NAME = "manga_live_translate_prefs"
         private const val KEY_SETTLE_DELAY_MS = "settle_delay_ms"
@@ -64,7 +97,13 @@ class AppPreferences(context: Context) {
         private const val KEY_AUTO_TRANSLATE_ON_START = "auto_translate_on_start"
         private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates"
         private const val KEY_ROTATE_VERTICAL_BUBBLES = "rotate_vertical_bubbles"
+        private const val KEY_TRANSLATION_MODE = "translation_mode"
+        private const val KEY_GOOGLE_CLOUD_API_KEY = "google_cloud_api_key"
+        private const val KEY_GEMINI_API_KEY = "gemini_api_key"
+        private const val KEY_GEMINI_MODEL = "gemini_model"
+        private const val KEY_FALLBACK_TO_OFFLINE = "fallback_to_offline"
 
+        const val DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
         const val MIN_SETTLE_DELAY_MS = 250L
         const val MAX_SETTLE_DELAY_MS = 1000L
         const val DEFAULT_SETTLE_DELAY_MS = 450L

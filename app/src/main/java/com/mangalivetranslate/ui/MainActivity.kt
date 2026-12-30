@@ -24,11 +24,12 @@ import com.mangalivetranslate.R
 import com.mangalivetranslate.core.AppPreferences
 import com.mangalivetranslate.core.AppUpdater
 import com.mangalivetranslate.core.BubbleStyle
-import com.mangalivetranslate.core.MlKitTranslationEngine
+import com.mangalivetranslate.core.HybridTranslationEngine
 import com.mangalivetranslate.core.ModelDownloadDiagnostics
 import com.mangalivetranslate.core.OfflineGlossaryStore
 import com.mangalivetranslate.core.ScrollSensitivity
 import com.mangalivetranslate.core.TranslationEngine
+import com.mangalivetranslate.core.TranslationMode
 import com.mangalivetranslate.databinding.ActivityMainBinding
 import com.mangalivetranslate.service.ScreenTranslateService
 import kotlinx.coroutines.Dispatchers
@@ -42,7 +43,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
     private lateinit var prefs: AppPreferences
     private lateinit var glossaryStore: OfflineGlossaryStore
-    private lateinit var translationEngine: MlKitTranslationEngine
+    private lateinit var translationEngine: HybridTranslationEngine
     private lateinit var projectionManager: MediaProjectionManager
 
     private var modelReady = false
@@ -113,8 +114,9 @@ class MainActivity : AppCompatActivity() {
 
         prefs = AppPreferences(this)
         glossaryStore = OfflineGlossaryStore(File(filesDir, "glossary.json"))
-        translationEngine = MlKitTranslationEngine(
+        translationEngine = HybridTranslationEngine(
             context = applicationContext,
+            prefs = prefs,
             glossaryStore = glossaryStore
         )
         projectionManager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
@@ -182,6 +184,9 @@ class MainActivity : AppCompatActivity() {
             prefs.allowCellularDownload = isChecked
             updateNetworkBadge()
         }
+
+        // Translation Engine Mode (Offline / Cloud API / Gemini AI)
+        bindTranslationModeControls()
 
         // Glossary / Translation memory import & export
         binding.btnImportGlossary.setOnClickListener {
@@ -567,7 +572,7 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val json = glossaryStore.exportJson(translationEngine.cacheSnapshot())
+                    val json = glossaryStore.exportJson(translationEngine.combinedCacheSnapshot())
                     contentResolver.openOutputStream(uri)
                         ?.bufferedWriter(Charsets.UTF_8)
                         ?.use { it.write(json) }
@@ -598,7 +603,12 @@ class MainActivity : AppCompatActivity() {
             binding.btnGrantOverlay.performClick()
             return
         }
-        if (!modelReady && glossaryStore.size() == 0) {
+        val onlineReady = when (prefs.translationMode) {
+            TranslationMode.ONLINE_GOOGLE_CLOUD -> prefs.googleCloudApiKey.isNotBlank()
+            TranslationMode.ONLINE_GEMINI -> prefs.geminiApiKey.isNotBlank()
+            TranslationMode.OFFLINE_MLKIT -> false
+        }
+        if (!onlineReady && !modelReady && glossaryStore.size() == 0) {
             Toast.makeText(this, R.string.warning_model_missing, Toast.LENGTH_LONG).show()
         }
         mediaProjectionLauncher.launch(projectionManager.createScreenCaptureIntent())
@@ -723,6 +733,122 @@ class MainActivity : AppCompatActivity() {
             }.onFailure { err ->
                 binding.tvUpdateStatus.text = err.localizedMessage ?: "Update download failed"
                 binding.tvUpdateStatus.setTextColor(
+                    ContextCompat.getColor(this@MainActivity, R.color.accent_red)
+                )
+            }
+        }
+    }
+
+    private fun bindTranslationModeControls() {
+        binding.etCloudApiKey.setText(prefs.googleCloudApiKey)
+        binding.etGeminiApiKey.setText(prefs.geminiApiKey)
+        binding.etGeminiModel.setText(prefs.geminiModel)
+        binding.switchFallbackOffline.isChecked = prefs.fallbackToOffline
+
+        val initialId = when (prefs.translationMode) {
+            TranslationMode.OFFLINE_MLKIT -> R.id.btnModeOffline
+            TranslationMode.ONLINE_GOOGLE_CLOUD -> R.id.btnModeCloud
+            TranslationMode.ONLINE_GEMINI -> R.id.btnModeGemini
+        }
+        binding.toggleTranslationMode.check(initialId)
+        updateTranslationModeUi(prefs.translationMode)
+
+        binding.toggleTranslationMode.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (!isChecked) return@addOnButtonCheckedListener
+            val mode = when (checkedId) {
+                R.id.btnModeCloud -> TranslationMode.ONLINE_GOOGLE_CLOUD
+                R.id.btnModeGemini -> TranslationMode.ONLINE_GEMINI
+                else -> TranslationMode.OFFLINE_MLKIT
+            }
+            prefs.translationMode = mode
+            updateTranslationModeUi(mode)
+            notifyServiceRefreshSettings()
+        }
+
+        binding.switchFallbackOffline.setOnCheckedChangeListener { _, isChecked ->
+            prefs.fallbackToOffline = isChecked
+        }
+
+        binding.btnSaveTestKey.setOnClickListener {
+            saveAndTestOnlineKey()
+        }
+    }
+
+    private fun updateTranslationModeUi(mode: TranslationMode) {
+        binding.layoutCloudApiKey.visibility =
+            if (mode == TranslationMode.ONLINE_GOOGLE_CLOUD) View.VISIBLE else View.GONE
+        binding.groupGeminiSettings.visibility =
+            if (mode == TranslationMode.ONLINE_GEMINI) View.VISIBLE else View.GONE
+        binding.rowOnlineActions.visibility =
+            if (mode == TranslationMode.OFFLINE_MLKIT) View.GONE else View.VISIBLE
+        binding.switchFallbackOffline.visibility =
+            if (mode == TranslationMode.OFFLINE_MLKIT) View.GONE else View.VISIBLE
+
+        when (mode) {
+            TranslationMode.OFFLINE_MLKIT -> {
+                binding.tvModeStatus.text = getString(R.string.mode_status_offline)
+                binding.tvModeStatus.setTextColor(ContextCompat.getColor(this, R.color.accent_emerald))
+            }
+            TranslationMode.ONLINE_GOOGLE_CLOUD -> {
+                val hasKey = prefs.googleCloudApiKey.isNotBlank()
+                binding.tvModeStatus.text = getString(
+                    if (hasKey) R.string.mode_status_cloud_ready else R.string.mode_status_key_missing
+                )
+                binding.tvModeStatus.setTextColor(
+                    ContextCompat.getColor(this, if (hasKey) R.color.accent_emerald else R.color.accent_amber)
+                )
+            }
+            TranslationMode.ONLINE_GEMINI -> {
+                val hasKey = prefs.geminiApiKey.isNotBlank()
+                binding.tvModeStatus.text = if (hasKey) {
+                    getString(R.string.mode_status_gemini_ready, prefs.geminiModel)
+                } else {
+                    getString(R.string.mode_status_key_missing)
+                }
+                binding.tvModeStatus.setTextColor(
+                    ContextCompat.getColor(this, if (hasKey) R.color.accent_emerald else R.color.accent_amber)
+                )
+            }
+        }
+    }
+
+    private fun saveAndTestOnlineKey() {
+        val mode = prefs.translationMode
+        when (mode) {
+            TranslationMode.ONLINE_GOOGLE_CLOUD -> {
+                prefs.googleCloudApiKey = binding.etCloudApiKey.text?.toString().orEmpty()
+            }
+            TranslationMode.ONLINE_GEMINI -> {
+                prefs.geminiApiKey = binding.etGeminiApiKey.text?.toString().orEmpty()
+                prefs.geminiModel = binding.etGeminiModel.text?.toString().orEmpty()
+                binding.etGeminiModel.setText(prefs.geminiModel)
+            }
+            TranslationMode.OFFLINE_MLKIT -> return
+        }
+
+        binding.btnSaveTestKey.isEnabled = false
+        binding.tvModeStatus.text = "Testing connection…"
+        binding.tvModeStatus.setTextColor(ContextCompat.getColor(this, R.color.accent_blue))
+
+        lifecycleScope.launch {
+            val sample = listOf("オラッ!!")
+            val result = when (mode) {
+                TranslationMode.ONLINE_GOOGLE_CLOUD -> translationEngine.cloudEngine.translateBatchStrict(sample)
+                TranslationMode.ONLINE_GEMINI -> translationEngine.geminiEngine.translateBatchStrict(sample)
+                TranslationMode.OFFLINE_MLKIT -> Result.success(emptyList())
+            }
+            binding.btnSaveTestKey.isEnabled = true
+
+            result.onSuccess { lines ->
+                val out = lines.firstOrNull().orEmpty()
+                binding.tvModeStatus.text = "OK: オラッ!! → $out"
+                binding.tvModeStatus.setTextColor(
+                    ContextCompat.getColor(this@MainActivity, R.color.accent_emerald)
+                )
+                notifyServiceRefreshSettings()
+            }.onFailure { err ->
+                binding.tvModeStatus.text = err.localizedMessage ?: "Connection test failed"
+                binding.tvModeStatus.setTextColor(
                     ContextCompat.getColor(this@MainActivity, R.color.accent_red)
                 )
             }

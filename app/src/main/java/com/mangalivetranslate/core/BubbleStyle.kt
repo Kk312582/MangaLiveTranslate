@@ -25,3 +25,14 @@ enum class ScrollSensitivity(
             entries.firstOrNull { it.prefValue == value } ?: MEDIUM
     }
 }
+
+enum class TranslationMode(val prefValue: String, val label: String) {
+    OFFLINE_MLKIT("offline_mlkit", "Offline ML Kit"),
+    ONLINE_GOOGLE_CLOUD("google_cloud", "Cloud Translate"),
+    ONLINE_GEMINI("gemini", "Gemini AI");
+
+    companion object {
+        fun fromPrefValue(value: String?): TranslationMode =
+            entries.firstOrNull { it.prefValue == value } ?: OFFLINE_MLKIT
+    }
+}
