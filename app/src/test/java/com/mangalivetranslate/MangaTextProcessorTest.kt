@@ -111,5 +111,33 @@ class MangaTextProcessorTest {
     fun cleansWhitespaceIsolatedAsciiAndEdgeArtifacts() {
         assertEquals("ありがとう", MangaTextProcessor.cleanText(" | あ り が と う ・ "))
         assertEquals("あのイカ野郎が", MangaTextProcessor.cleanText("あのイカS野郎が^|"))
+        assertEquals("前巻まで", MangaTextProcessor.cleanText("●前巻まで▶"))
+    }
+
+    @Test
+    fun deduplicatesOverlappingRepeatedOcrLines() {
+        val dup1 = OcrLine("美術部", TextRect(200, 100, 290, 130))
+        val dup2 = OcrLine("美術部", TextRect(202, 101, 288, 129))
+        val result = MangaTextProcessor.process(
+            listOf(
+                OcrBlock(dup1.text, dup1.box, listOf(dup1)),
+                OcrBlock(dup2.text, dup2.box, listOf(dup2))
+            )
+        )
+        assertEquals(1, result.size)
+        assertEquals("美術部", result[0].japaneseText)
+    }
+
+    @Test
+    fun doesNotMergeVerticalBioWithHorizontalParagraphBelow() {
+        val verticalBio = OcrLine("剛の父千葉最強", TextRect(200, 100, 228, 300))
+        val horizontalSynopsis = OcrLine("前巻まで特服先生として", TextRect(80, 310, 420, 338))
+        val result = MangaTextProcessor.process(
+            listOf(
+                OcrBlock(verticalBio.text, verticalBio.box, listOf(verticalBio)),
+                OcrBlock(horizontalSynopsis.text, horizontalSynopsis.box, listOf(horizontalSynopsis))
+            )
+        )
+        assertEquals(2, result.size)
     }
 }

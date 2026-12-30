@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.text.Layout
@@ -25,8 +26,11 @@ data class TranslatedBubble(
 )
 
 /**
- * Full-screen non-touchable overlay that draws auto-sizing English manga bubbles
- * using [StaticLayout] in either White Manga or Dark Translucent style.
+ * Full-screen non-touchable overlay that draws auto-sizing English manga bubbles tightly over
+ * only the regions where Japanese text was actually written.
+ *
+ * Each [RenderedBubble] holds its own immutable [StaticLayout] built with a dedicated [TextPaint]
+ * snapshot so font sizes never leak across bubbles during drawing.
  */
 class BubbleOverlayView(context: Context) : View(context) {
 
@@ -35,6 +39,7 @@ class BubbleOverlayView(context: Context) : View(context) {
         val layout: StaticLayout,
         val textStartY: Float,
         val padX: Float,
+        val padY: Float,
         val cornerRadius: Float
     )
 
@@ -46,11 +51,12 @@ class BubbleOverlayView(context: Context) : View(context) {
     private var lastLayoutHeight: Int = 0
 
     private val density = resources.displayMetrics.density
-    private val minTextSizePx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 9f, resources.displayMetrics)
-    private val maxTextSizePx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 17f, resources.displayMetrics)
-    private val defaultPadX = 7f * density
-    private val defaultPadY = 5f * density
-    private val screenMargin = 8f * density
+    private val minTextSizePx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 7.5f, resources.displayMetrics)
+    private val maxTextSizePx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 15.5f, resources.displayMetrics)
+    private val tightPadX = 5f * density
+    private val tightPadY = 3f * density
+    private val screenMargin = 6f * density
+    private val minVerticalBubbleGapPx = 3f * density
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -58,13 +64,14 @@ class BubbleOverlayView(context: Context) : View(context) {
 
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 1.25f * density
+        strokeWidth = 1f * density
     }
 
-    private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val baseTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
     }
 
+    private val clipPath = Path()
     private val screenLocation = IntArray(2)
 
     init {
@@ -108,7 +115,7 @@ class BubbleOverlayView(context: Context) : View(context) {
      * Returns screen-space bounding boxes of currently drawn bubbles so [FrameDiffDetector]
      * can mask them out and avoid feedback loops.
      */
-    fun getExclusionRects(extraPaddingPx: Int = (10f * density).roundToInt()): List<TextRect> {
+    fun getExclusionRects(extraPaddingPx: Int = (8f * density).roundToInt()): List<TextRect> {
         if (!overlaysVisible || renderedBubbles.isEmpty() || visibility != VISIBLE) {
             return emptyList()
         }
@@ -140,7 +147,11 @@ class BubbleOverlayView(context: Context) : View(context) {
             canvas.drawRoundRect(item.rect, item.cornerRadius, item.cornerRadius, fillPaint)
             canvas.drawRoundRect(item.rect, item.cornerRadius, item.cornerRadius, strokePaint)
 
+            // Clip text strictly inside the bubble rounded rect so nothing can ever bleed out.
             canvas.save()
+            clipPath.reset()
+            clipPath.addRoundRect(item.rect, item.cornerRadius, item.cornerRadius, Path.Direction.CW)
+            canvas.clipPath(clipPath)
             canvas.translate(item.rect.left + item.padX, item.textStartY)
             item.layout.draw(canvas)
             canvas.restore()
@@ -151,13 +162,13 @@ class BubbleOverlayView(context: Context) : View(context) {
         when (bubbleStyle) {
             BubbleStyle.WHITE_MANGA -> {
                 fillPaint.color = Color.argb(248, 255, 255, 255)
-                strokePaint.color = Color.argb(180, 32, 32, 36)
-                textPaint.color = Color.rgb(18, 18, 22)
+                strokePaint.color = Color.argb(170, 32, 32, 36)
+                baseTextPaint.color = Color.rgb(18, 18, 22)
             }
             BubbleStyle.DARK_TRANSLUCENT -> {
-                fillPaint.color = Color.argb(226, 16, 18, 24)
-                strokePaint.color = Color.argb(75, 235, 240, 255)
-                textPaint.color = Color.rgb(248, 250, 252)
+                fillPaint.color = Color.argb(228, 14, 16, 22)
+                strokePaint.color = Color.argb(65, 235, 240, 255)
+                baseTextPaint.color = Color.rgb(248, 250, 252)
             }
         }
     }
@@ -174,50 +185,45 @@ class BubbleOverlayView(context: Context) : View(context) {
         val offsetX = screenLocation[0].toFloat()
         val offsetY = screenLocation[1].toFloat()
 
-        val result = ArrayList<RenderedBubble>(bubbles.size)
-        for (bubble in bubbles) {
-            val text = bubble.englishText.trim()
-            if (text.isEmpty()) continue
-
-            val clampedRect = computeReadableBubbleRect(
+        // Step 1: Compute tight text-hugging rectangles around where Japanese was actually written.
+        val validBubbles = bubbles.filter { it.englishText.trim().isNotEmpty() }
+        val baseRects = validBubbles.map { bubble ->
+            computeTightBubbleRect(
                 src = bubble.sourceBox,
                 isVerticalSource = bubble.isVerticalSource,
                 offsetX = offsetX,
                 offsetY = offsetY,
                 maxWidth = viewWidth.toFloat(),
-                maxHeight = viewHeight.toFloat(),
-                textLength = text.length
+                maxHeight = viewHeight.toFloat()
             )
+        }
 
-            // Compute padding strictly AFTER clamping so text can never clip at screen edges.
-            val padX = defaultPadX.coerceAtMost(clampedRect.width() * 0.12f)
-            val padY = defaultPadY.coerceAtMost(clampedRect.height() * 0.12f)
-            val innerW = (clampedRect.width() - padX * 2f).toInt().coerceAtLeast(24)
-            val innerH = (clampedRect.height() - padY * 2f).toInt().coerceAtLeast(18)
+        // Step 2: Clamp slight horizontal expansion so adjacent bubbles don't cover each other.
+        val adjustedRects = resolveHorizontalOverlaps(baseRects, viewWidth.toFloat())
+
+        // Step 3: Fit each bubble's StaticLayout with its OWN TextPaint snapshot so sizes never leak.
+        val result = ArrayList<RenderedBubble>(validBubbles.size)
+        for (i in validBubbles.indices) {
+            val text = validBubbles[i].englishText.trim()
+            val rect = adjustedRects[i]
+
+            val padX = tightPadX.coerceAtMost(rect.width() * 0.10f)
+            val padY = tightPadY.coerceAtMost(rect.height() * 0.10f)
+            val innerW = (rect.width() - padX * 2f).toInt().coerceAtLeast(18)
+            val innerH = (rect.height() - padY * 2f).toInt().coerceAtLeast(14)
 
             val layout = fitStaticLayout(text, innerW, innerH)
-            val finalRect = if (layout.height > innerH) {
-                val extra = (layout.height - innerH) / 2f + 2f * density
-                RectF(
-                    clampedRect.left,
-                    (clampedRect.top - extra).coerceAtLeast(screenMargin),
-                    clampedRect.right,
-                    (clampedRect.bottom + extra).coerceAtMost(viewHeight - screenMargin)
-                )
-            } else {
-                clampedRect
-            }
-
-            val textStartY = finalRect.top + (finalRect.height() - layout.height) / 2f
-            val cornerRadius = min(finalRect.width(), finalRect.height()).coerceAtMost(48f * density) * 0.22f
+            val textStartY = rect.top + (rect.height() - layout.height) / 2f
+            val cornerRadius = min(rect.width(), rect.height()).coerceAtMost(36f * density) * 0.20f
 
             result.add(
                 RenderedBubble(
-                    rect = finalRect,
+                    rect = rect,
                     layout = layout,
-                    textStartY = textStartY.coerceAtLeast(finalRect.top + padY * 0.5f),
+                    textStartY = textStartY.coerceAtLeast(rect.top + padY * 0.4f),
                     padX = padX,
-                    cornerRadius = cornerRadius.coerceIn(7f * density, 14f * density)
+                    padY = padY,
+                    cornerRadius = cornerRadius.coerceIn(5f * density, 12f * density)
                 )
             )
         }
@@ -225,52 +231,41 @@ class BubbleOverlayView(context: Context) : View(context) {
     }
 
     /**
-     * Vertical Japanese speech columns are tall and narrow; widen slightly around the same center
-     * without ballooning across artwork or faces.
+     * Hugs the exact written Japanese bounds tightly with minimal padding.
+     *
+     * Only ultra-narrow vertical strips get a gentle width nudge (up to ~1.35x source width,
+     * capped at 32% of screen width) so English letters stay readable without covering artwork.
      */
-    private fun computeReadableBubbleRect(
+    private fun computeTightBubbleRect(
         src: TextRect,
         isVerticalSource: Boolean,
         offsetX: Float,
         offsetY: Float,
         maxWidth: Float,
-        maxHeight: Float,
-        textLength: Int
+        maxHeight: Float
     ): RectF {
-        var left = src.left - offsetX - defaultPadX
-        var top = src.top - offsetY - defaultPadY
-        var right = src.right - offsetX + defaultPadX
-        var bottom = src.bottom - offsetY + defaultPadY
+        var left = src.left - offsetX - tightPadX
+        var top = src.top - offsetY - tightPadY
+        var right = src.right - offsetX + tightPadX
+        var bottom = src.bottom - offsetY + tightPadY
 
-        val w = right - left
-        val h = bottom - top
+        val rawW = (right - left).coerceAtLeast(24f)
+        val rawH = (bottom - top).coerceAtLeast(20f)
 
-        val minReadableW = (when {
-            textLength > 48 -> 118f
-            textLength > 20 -> 94f
-            else -> 64f
-        }) * density
-
-        val desiredW = if (isVerticalSource) {
-            max(w, min(h * 0.65f, maxWidth * 0.42f)).coerceAtLeast(minReadableW)
-        } else {
-            max(w, minReadableW).coerceAtMost(maxWidth - screenMargin * 2f)
+        // Minimal readability floor for ultra-thin vertical single columns only.
+        if (isVerticalSource) {
+            val minWidthForVertical = (48f * density).coerceAtMost(maxWidth * 0.30f)
+            val targetW = max(rawW, min(rawW * 1.35f, maxWidth * 0.32f))
+                .coerceAtLeast(minWidthForVertical)
+                .coerceAtMost(maxWidth - screenMargin * 2f)
+            if (targetW > rawW) {
+                val centerX = (left + right) / 2f
+                left = centerX - targetW / 2f
+                right = centerX + targetW / 2f
+            }
         }
 
-        if (desiredW > w) {
-            val centerX = (left + right) / 2f
-            left = centerX - desiredW / 2f
-            right = centerX + desiredW / 2f
-        }
-
-        val minReadableH = 30f * density
-        if (h < minReadableH) {
-            val centerY = (top + bottom) / 2f
-            top = centerY - minReadableH / 2f
-            bottom = centerY + minReadableH / 2f
-        }
-
-        // Strict screen-bounds clamping on BOTH sides.
+        // Strict screen-bounds clamping on BOTH axes.
         if (left < screenMargin) {
             right += (screenMargin - left)
             left = screenMargin
@@ -279,8 +274,8 @@ class BubbleOverlayView(context: Context) : View(context) {
             left -= (right - (maxWidth - screenMargin))
             right = maxWidth - screenMargin
         }
-        left = left.coerceIn(screenMargin, (maxWidth - screenMargin - 32f).coerceAtLeast(screenMargin))
-        right = right.coerceIn(left + 32f, (maxWidth - screenMargin).coerceAtLeast(left + 32f))
+        left = left.coerceIn(screenMargin, (maxWidth - screenMargin - 24f).coerceAtLeast(screenMargin))
+        right = right.coerceIn(left + 24f, (maxWidth - screenMargin).coerceAtLeast(left + 24f))
 
         if (top < screenMargin) {
             bottom += (screenMargin - top)
@@ -290,10 +285,50 @@ class BubbleOverlayView(context: Context) : View(context) {
             top -= (bottom - (maxHeight - screenMargin))
             bottom = maxHeight - screenMargin
         }
-        top = top.coerceIn(screenMargin, (maxHeight - screenMargin - 24f).coerceAtLeast(screenMargin))
-        bottom = bottom.coerceIn(top + 24f, (maxHeight - screenMargin).coerceAtLeast(top + 24f))
+        top = top.coerceIn(screenMargin, (maxHeight - screenMargin - 20f).coerceAtLeast(screenMargin))
+        bottom = bottom.coerceIn(top + 20f, (maxHeight - screenMargin).coerceAtLeast(top + 20f))
 
         return RectF(left, top, right, bottom)
+    }
+
+    /**
+     * Prevents expanded neighboring bubbles on the same vertical band from overlapping each other
+     * by splitting any shared overlap region cleanly down the midpoint.
+     */
+    private fun resolveHorizontalOverlaps(rects: List<RectF>, maxWidth: Float): List<RectF> {
+        if (rects.size <= 1) return rects
+        val copies = rects.map { RectF(it) }
+
+        for (i in copies.indices) {
+            for (j in i + 1 until copies.size) {
+                val a = copies[i]
+                val b = copies[j]
+
+                val vOverlap = min(a.bottom, b.bottom) - max(a.top, b.top)
+                if (vOverlap <= 8f * density) continue
+
+                val hOverlap = min(a.right, b.right) - max(a.left, b.left)
+                if (hOverlap <= 0f) continue
+
+                // Split overlap down the midpoint horizontally so both stay side-by-side.
+                val aIsLeft = a.centerX() <= b.centerX()
+                val leftRect = if (aIsLeft) a else b
+                val rightRect = if (aIsLeft) b else a
+
+                val mid = (leftRect.right + rightRect.left) / 2f
+                val halfGap = minVerticalBubbleGapPx / 2f
+                val minWidth = 28f * density
+
+                val newLeftRight = (mid - halfGap).coerceAtLeast(leftRect.left + minWidth)
+                val newRightLeft = (mid + halfGap).coerceAtMost(rightRect.right - minWidth)
+
+                if (newLeftRight <= newRightLeft) {
+                    leftRect.right = newLeftRight.coerceAtMost(maxWidth - screenMargin)
+                    rightRect.left = newRightLeft.coerceAtLeast(screenMargin)
+                }
+            }
+        }
+        return copies
     }
 
     private fun fitStaticLayout(text: String, innerWidth: Int, innerHeight: Int): StaticLayout {
@@ -301,7 +336,7 @@ class BubbleOverlayView(context: Context) : View(context) {
         var high = maxTextSizePx
         var bestLayout: StaticLayout? = null
 
-        repeat(8) {
+        repeat(9) {
             val mid = (low + high) / 2f
             val candidate = buildLayout(text, innerWidth, mid)
             val fitsHeight = candidate.height <= innerHeight
@@ -317,12 +352,18 @@ class BubbleOverlayView(context: Context) : View(context) {
         return bestLayout ?: buildLayout(text, innerWidth, minTextSizePx)
     }
 
+    /**
+     * Always allocates a fresh [TextPaint] copy for each layout so [StaticLayout.draw] uses the
+     * exact font size calculated for that bubble (never mutated by later binary-search iterations).
+     */
     private fun buildLayout(text: String, widthPx: Int, textSizePx: Float): StaticLayout {
-        textPaint.textSize = textSizePx
-        return StaticLayout.Builder.obtain(text, 0, text.length, textPaint, widthPx)
+        val paintSnapshot = TextPaint(baseTextPaint).apply {
+            textSize = textSizePx
+        }
+        return StaticLayout.Builder.obtain(text, 0, text.length, paintSnapshot, widthPx)
             .setAlignment(Layout.Alignment.ALIGN_CENTER)
             .setIncludePad(false)
-            .setLineSpacing(0f, 1.04f)
+            .setLineSpacing(0f, 1.03f)
             .build()
     }
 

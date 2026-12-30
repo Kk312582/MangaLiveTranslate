@@ -16,6 +16,7 @@ data class TextRect(
 ) {
     val width: Int get() = (right - left).coerceAtLeast(0)
     val height: Int get() = (bottom - top).coerceAtLeast(0)
+    val area: Int get() = width * height
     val centerX: Float get() = (left + right) / 2f
     val centerY: Float get() = (top + bottom) / 2f
 
@@ -39,6 +40,19 @@ data class TextRect(
         right = right + dx,
         bottom = bottom + dy
     )
+
+    fun intersectionArea(other: TextRect): Int {
+        val ix = (min(right, other.right) - max(left, other.left)).coerceAtLeast(0)
+        val iy = (min(bottom, other.bottom) - max(top, other.top)).coerceAtLeast(0)
+        return ix * iy
+    }
+
+    fun iou(other: TextRect): Float {
+        val inter = intersectionArea(other).toFloat()
+        if (inter <= 0f) return 0f
+        val union = (area + other.area - inter).coerceAtLeast(1f)
+        return inter / union
+    }
 
     fun horizontalOverlapRatio(other: TextRect): Float {
         val overlap = (min(right, other.right) - max(left, other.left)).coerceAtLeast(0)
@@ -83,29 +97,22 @@ data class MergedBubble(
 )
 
 /**
- * Cleans OCR output, filters to Japanese manga dialogue, strips tiny furigana (ruby) columns,
- * removes stray ASCII/watermark noise, sorts vertical columns right-to-left, and merges tight
- * adjacent lines inside the same speech bubble without fusing separate bubbles or SFX.
+ * Cleans OCR output, filters to Japanese manga dialogue, deduplicates overlapping OCR hits,
+ * strips tiny furigana (ruby) columns, removes stray ASCII/bullet noise, sorts vertical columns
+ * right-to-left, and merges tight adjacent lines inside the same speech bubble without fusing
+ * separate bubbles, SFX, or vertical bios with horizontal paragraphs.
  */
 object MangaTextProcessor {
 
-    // Clean Unicode ranges: Hiragana, Katakana, CJK Unified Ideographs + Extension A, halfwidth Katakana
     private val JAPANESE_CHAR_REGEX =
         Regex("[\\u3040-\\u309F\\u30A0-\\u30FF\\u4E00-\\u9FFF\\u3400-\\u4DBF\\uFF66-\\uFF9F]")
 
     private val ASCII_LETTER_REGEX = Regex("[A-Za-z]")
-
-    // Whitespace normalization
     private val WHITESPACE_REGEX = Regex("\\s+")
-
-    // Pure punctuation / digit / symbol noise
     private val NOISE_ONLY_REGEX = Regex("^[\\p{P}\\p{S}\\d\\sー〜…・、。！？「」『』（）()]+$")
+    private val EDGE_ARTIFACT_REGEX = Regex("^[|｜•・^_~`●▶▸◆■□○]+|[|｜•・^_~`●▶▸◆■□○]+$")
+    private val STRAY_SYMBOL_REGEX = Regex("[|｜^`●▶▸◆■□○]+")
 
-    // Remove stray OCR vertical bars, carets, or bullet dots
-    private val EDGE_ARTIFACT_REGEX = Regex("^[|｜•・^_~`]+|[|｜•・^_~`]+$")
-    private val STRAY_SYMBOL_REGEX = Regex("[|｜^`]+")
-
-    // Single isolated ASCII letter (e.g. "S", "O", "P") adjacent to Japanese text or punctuation
     private val ISOLATED_LATIN_IN_JA_REGEX =
         Regex("(?<=[\\u3040-\\u309F\\u30A0-\\u30FF\\u4E00-\\u9FFF\\u3400-\\u4DBF、。！？…・ー])[A-Za-z]{1,2}(?=[\\u3040-\\u309F\\u30A0-\\u30FF\\u4E00-\\u9FFF\\u3400-\\u4DBF、。！？…・ー]|$)|^[A-Za-z]{1,2}(?=[\\u3040-\\u309F\\u30A0-\\u30FF\\u4E00-\\u9FFF\\u3400-\\u4DBF])")
 
@@ -120,10 +127,6 @@ object MangaTextProcessor {
         return ISOLATED_LATIN_IN_JA_REGEX.replace(noEdge, "").trim()
     }
 
-    /**
-     * Rejects empty text, pure punctuation/digits, status-bar clocks, and Latin-dominant
-     * watermarks that happen to pick up one bogus kanji-like symbol.
-     */
     fun isUsefulJapaneseText(text: String): Boolean {
         val cleaned = cleanText(text)
         if (cleaned.isEmpty()) return false
@@ -138,18 +141,13 @@ object MangaTextProcessor {
             return false
         }
 
-        // Single isolated Japanese character with surrounding noise/digits is almost always OCR junk.
         if (jaCount == 1 && cleaned.length >= 3) {
             return false
         }
         return true
     }
 
-    /**
-     * Converts raw OCR blocks into merged, ordered speech bubbles ready for translation.
-     */
     fun process(blocks: List<OcrBlock>): List<MergedBubble> {
-        // Step 1: Extract useful Japanese lines (falling back to block box if lines are empty).
         val candidateLines = mutableListOf<OcrLine>()
         for (block in blocks) {
             if (block.lines.isNotEmpty()) {
@@ -169,14 +167,17 @@ object MangaTextProcessor {
 
         if (candidateLines.isEmpty()) return emptyList()
 
-        // Step 2: Strip tiny vertical furigana (ruby) columns right beside main dialogue columns.
-        val withoutFurigana = filterFuriganaLines(candidateLines)
+        // Step 2: Deduplicate overlapping OCR boxes (prevents repeated text like 美術美術美術部).
+        val deduped = deduplicateOverlappingLines(candidateLines)
+
+        // Step 3: Strip tiny vertical furigana (ruby) columns right beside main dialogue columns.
+        val withoutFurigana = filterFuriganaLines(deduped)
         if (withoutFurigana.isEmpty()) return emptyList()
 
-        // Step 3: Merge tight adjacent lines inside the same speech bubble via connected components.
+        // Step 4: Merge tight adjacent lines inside the same speech bubble.
         val groups = clusterIntoBubbles(withoutFurigana)
 
-        // Step 4: Sort lines inside each bubble (vertical RTL columns, horizontal LTR rows).
+        // Step 5: Sort lines inside each bubble (vertical RTL columns, horizontal LTR rows).
         val bubbles = groups.mapNotNull { group ->
             if (group.isEmpty()) return@mapNotNull null
             val vertical = isVerticalGroup(group)
@@ -195,14 +196,34 @@ object MangaTextProcessor {
             )
         }
 
-        // Step 5: Sort bubbles in manga reading order (top-to-bottom bands, right-to-left).
         return sortBubblesReadingOrder(bubbles)
     }
 
     /**
-     * Removes narrow vertical furigana (ruby) annotations that appear immediately beside a wider
-     * vertical main dialogue column so they don't interleave into garbled translations.
+     * Drops duplicate/heavily-overlapping OCR line detections while preferring the longer,
+     * higher-information Japanese line.
      */
+    internal fun deduplicateOverlappingLines(lines: List<OcrLine>): List<OcrLine> {
+        if (lines.size <= 1) return lines
+        val sorted = lines.sortedWith(
+            compareByDescending<OcrLine> { countJapaneseChars(it.text) }
+                .thenByDescending { it.box.area }
+        )
+        val kept = mutableListOf<OcrLine>()
+        for (candidate in sorted) {
+            val isDup = kept.any { existing ->
+                val iou = candidate.box.iou(existing.box)
+                val inter = candidate.box.intersectionArea(existing.box).toFloat()
+                val containedRatio = inter / candidate.box.area.coerceAtLeast(1).toFloat()
+                iou >= 0.55f || containedRatio >= 0.78f
+            }
+            if (!isDup) {
+                kept.add(candidate)
+            }
+        }
+        return kept
+    }
+
     internal fun filterFuriganaLines(lines: List<OcrLine>): List<OcrLine> {
         if (lines.size <= 1) return lines
 
@@ -217,9 +238,6 @@ object MangaTextProcessor {
                 val significantlyNarrower = candidate.box.width < neighbor.box.width * 0.62f
                 val overlapsVertically = candidate.box.verticalOverlapRatio(neighbor.box) >= 0.25f
                 val closeHorizontally = candidate.box.horizontalGap(neighbor.box) <= neighbor.box.width * 0.9f
-
-                // Ruby text in Japanese vertical manga sits on the right side of the kanji column
-                // (or occasionally slightly left when OCR shifts bounding boxes).
                 significantlyNarrower && overlapsVertically && closeHorizontally
             }
             !isFurigana
@@ -231,6 +249,13 @@ object MangaTextProcessor {
         val h = line.box.height.toFloat()
         if (w <= 0f) return true
         return h > w * 1.15f
+    }
+
+    internal fun isHorizontalLine(line: OcrLine): Boolean {
+        val w = line.box.width.toFloat()
+        val h = line.box.height.toFloat()
+        if (h <= 0f) return true
+        return w > h * 1.15f
     }
 
     private fun isVerticalGroup(lines: List<OcrLine>): Boolean {
@@ -245,9 +270,6 @@ object MangaTextProcessor {
         }
     }
 
-    /**
-     * Sorts vertical manga columns right-to-left; lines within the same column sort top-to-bottom.
-     */
     internal fun sortVerticalRightToLeft(lines: List<OcrLine>): List<OcrLine> {
         if (lines.size <= 1) return lines
         val avgWidth = lines.map { it.box.width }.average().toFloat().coerceAtLeast(1f)
@@ -335,12 +357,18 @@ object MangaTextProcessor {
     private fun shouldMergeLines(a: OcrLine, b: OcrLine): Boolean {
         val aVertical = isVerticalLine(a)
         val bVertical = isVerticalLine(b)
+        val aHorizontal = isHorizontalLine(a)
+        val bHorizontal = isHorizontalLine(b)
+
+        // Never merge a clearly vertical column with a clearly horizontal paragraph (e.g. bios above synopsis).
+        if ((aVertical && bHorizontal) || (aHorizontal && bVertical)) {
+            return false
+        }
 
         val charThicknessA = min(a.box.width, a.box.height).coerceAtLeast(1)
         val charThicknessB = min(b.box.width, b.box.height).coerceAtLeast(1)
         val refSize = max(charThicknessA, charThicknessB).toFloat()
 
-        // Tighter font-size guard prevents merging normal speech bubbles with large SFX screams.
         val ratio = max(charThicknessA, charThicknessB).toFloat() /
             min(charThicknessA, charThicknessB).coerceAtLeast(1).toFloat()
         if (ratio > 1.55f) return false
@@ -352,22 +380,26 @@ object MangaTextProcessor {
         if (aVertical && bVertical) {
             val vOverlap = a.box.verticalOverlapRatio(b.box)
             val closeColumns = vOverlap >= 0.30f && hGap <= refSize * 1.15f
-            val splitColumnContinuation = a.box.horizontalOverlapRatio(b.box) >= 0.50f && vGap <= refSize * 0.65f
+            val splitColumnContinuation = a.box.horizontalOverlapRatio(b.box) >= 0.50f && vGap <= refSize * 0.60f
             return closeColumns || splitColumnContinuation
         }
 
-        // Case 2: Two horizontal lines stacked tightly inside the same bubble.
-        if (!aVertical && !bVertical) {
+        // Case 2: Two horizontal lines stacked tightly inside the same paragraph/bubble.
+        if (aHorizontal && bHorizontal) {
             val hOverlap = a.box.horizontalOverlapRatio(b.box)
             val closeRows = hOverlap >= 0.30f && vGap <= refSize * 1.05f
             val splitRowContinuation = a.box.verticalOverlapRatio(b.box) >= 0.50f && hGap <= refSize * 0.70f
             return closeRows || splitRowContinuation
         }
 
-        // Case 3: Mixed (e.g., short single-char square column next to a tall column inside one bubble).
-        val overlapsBoth = a.box.verticalOverlapRatio(b.box) >= 0.40f && hGap <= refSize * 0.90f
-        val stackedTightly = a.box.horizontalOverlapRatio(b.box) >= 0.50f && vGap <= refSize * 0.60f
-        return overlapsBoth || stackedTightly
+        // Case 3: One line is roughly square (single-char vertical/horizontal continuation).
+        val shortA = a.text.length <= 2
+        val shortB = b.text.length <= 2
+        if (!shortA && !shortB) return false
+
+        val overlapsVert = a.box.verticalOverlapRatio(b.box) >= 0.45f && hGap <= refSize * 0.85f
+        val stackedTight = a.box.horizontalOverlapRatio(b.box) >= 0.55f && vGap <= refSize * 0.55f
+        return overlapsVert || stackedTight
     }
 
     private fun sortBubblesReadingOrder(bubbles: List<MergedBubble>): List<MergedBubble> {
