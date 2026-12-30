@@ -5,6 +5,7 @@
 
     <string name="section_setup">Setup &amp; Offline Readiness</string>
     <string name="section_translation_mode">Translation Engine Mode</string>
+    <string name="label_online_switch">Online translation (Cloud / Gemini)</string>
     <string name="mode_offline_mlkit">Offline</string>
     <string name="mode_cloud_translate">Cloud API</string>
     <string name="mode_gemini_ai">Gemini AI</string>
@@ -18,6 +19,11 @@
     <string name="mode_status_cloud_ready">Cloud Translate API ready</string>
     <string name="mode_status_gemini_ready">Gemini AI ready (%1$s)</string>
     <string name="mode_status_key_missing">Enter an API key above to enable online mode</string>
+    <string name="pill_online">ONLINE</string>
+    <string name="pill_offline">OFFLINE</string>
+    <string name="cd_toggle_online">Switch between Online and Offline translation</string>
+    <string name="toast_switched_mode">Switched to %1$s</string>
+    <string name="toast_add_key_first">Add a Cloud or Gemini API key in MangaLiveTranslate first.</string>
 
     <string name="section_glossary">Custom Glossary &amp; Import / Export</string>
     <string name="section_settings">Reader &amp; Scroll Settings</string>

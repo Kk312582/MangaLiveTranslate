@@ -321,22 +321,23 @@
                         android:textSize="15sp"
                         android:textStyle="bold" />
 
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/switchOnlineMode"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:text="@string/label_online_switch"
+                        android:textColor="@color/text_primary"
+                        android:textSize="14sp" />
+
                     <com.google.android.material.button.MaterialButtonToggleGroup
                         android:id="@+id/toggleTranslationMode"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
+                        android:layout_marginTop="8dp"
+                        android:visibility="gone"
                         app:selectionRequired="true"
                         app:singleSelection="true">
-
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnModeOffline"
-                            style="@style/Widget.Material3.Button.OutlinedButton"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:text="@string/mode_offline_mlkit"
-                            android:textSize="12sp" />
 
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btnModeCloud"
@@ -345,7 +346,7 @@
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
                             android:text="@string/mode_cloud_translate"
-                            android:textSize="12sp" />
+                            android:textSize="12.5sp" />
 
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btnModeGemini"
@@ -354,7 +355,7 @@
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
                             android:text="@string/mode_gemini_ai"
-                            android:textSize="12sp" />
+                            android:textSize="12.5sp" />
                     </com.google.android.material.button.MaterialButtonToggleGroup>
 
                     <TextView

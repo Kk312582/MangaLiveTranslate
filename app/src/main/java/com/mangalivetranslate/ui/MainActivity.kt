@@ -134,6 +134,7 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         updatePermissionStatus()
         updateNetworkBadge()
+        syncTranslationModeFromPrefs()
     }
 
     override fun onDestroy() {
@@ -739,30 +740,40 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private var updatingModeSwitch = false
+
     private fun bindTranslationModeControls() {
         binding.etCloudApiKey.setText(prefs.googleCloudApiKey)
         binding.etGeminiApiKey.setText(prefs.geminiApiKey)
         binding.etGeminiModel.setText(prefs.geminiModel)
         binding.switchFallbackOffline.isChecked = prefs.fallbackToOffline
 
-        val initialId = when (prefs.translationMode) {
-            TranslationMode.OFFLINE_MLKIT -> R.id.btnModeOffline
-            TranslationMode.ONLINE_GOOGLE_CLOUD -> R.id.btnModeCloud
-            TranslationMode.ONLINE_GEMINI -> R.id.btnModeGemini
+        syncTranslationModeFromPrefs()
+
+        binding.switchOnlineMode.setOnCheckedChangeListener { _, isOnline ->
+            if (updatingModeSwitch) return@setOnCheckedChangeListener
+            val targetMode = if (isOnline) {
+                prefs.lastOnlineMode
+            } else {
+                TranslationMode.OFFLINE_MLKIT
+            }
+            prefs.translationMode = targetMode
+            updateTranslationModeUi(targetMode)
+            notifyServiceRefreshSettings()
         }
-        binding.toggleTranslationMode.check(initialId)
-        updateTranslationModeUi(prefs.translationMode)
 
         binding.toggleTranslationMode.addOnButtonCheckedListener { _, checkedId, isChecked ->
             if (!isChecked) return@addOnButtonCheckedListener
-            val mode = when (checkedId) {
+            val provider = when (checkedId) {
                 R.id.btnModeCloud -> TranslationMode.ONLINE_GOOGLE_CLOUD
-                R.id.btnModeGemini -> TranslationMode.ONLINE_GEMINI
-                else -> TranslationMode.OFFLINE_MLKIT
+                else -> TranslationMode.ONLINE_GEMINI
             }
-            prefs.translationMode = mode
-            updateTranslationModeUi(mode)
-            notifyServiceRefreshSettings()
+            prefs.lastOnlineMode = provider
+            if (binding.switchOnlineMode.isChecked) {
+                prefs.translationMode = provider
+                updateTranslationModeUi(provider)
+                notifyServiceRefreshSettings()
+            }
         }
 
         binding.switchFallbackOffline.setOnCheckedChangeListener { _, isChecked ->
@@ -774,15 +785,28 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun syncTranslationModeFromPrefs() {
+        val currentMode = prefs.translationMode
+        val isOnline = currentMode != TranslationMode.OFFLINE_MLKIT
+        updatingModeSwitch = true
+        binding.switchOnlineMode.isChecked = isOnline
+        val provider = if (isOnline) currentMode else prefs.lastOnlineMode
+        binding.toggleTranslationMode.check(
+            if (provider == TranslationMode.ONLINE_GOOGLE_CLOUD) R.id.btnModeCloud else R.id.btnModeGemini
+        )
+        updatingModeSwitch = false
+        updateTranslationModeUi(currentMode)
+    }
+
     private fun updateTranslationModeUi(mode: TranslationMode) {
+        val isOnline = mode != TranslationMode.OFFLINE_MLKIT
+        binding.toggleTranslationMode.visibility = if (isOnline) View.VISIBLE else View.GONE
         binding.layoutCloudApiKey.visibility =
             if (mode == TranslationMode.ONLINE_GOOGLE_CLOUD) View.VISIBLE else View.GONE
         binding.groupGeminiSettings.visibility =
             if (mode == TranslationMode.ONLINE_GEMINI) View.VISIBLE else View.GONE
-        binding.rowOnlineActions.visibility =
-            if (mode == TranslationMode.OFFLINE_MLKIT) View.GONE else View.VISIBLE
-        binding.switchFallbackOffline.visibility =
-            if (mode == TranslationMode.OFFLINE_MLKIT) View.GONE else View.VISIBLE
+        binding.rowOnlineActions.visibility = if (isOnline) View.VISIBLE else View.GONE
+        binding.switchFallbackOffline.visibility = if (isOnline) View.VISIBLE else View.GONE
 
         when (mode) {
             TranslationMode.OFFLINE_MLKIT -> {

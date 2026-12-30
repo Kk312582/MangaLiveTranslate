@@ -88,6 +88,30 @@ class AppPreferences(context: Context) {
             prefs.edit().putBoolean(KEY_FALLBACK_TO_OFFLINE, value).apply()
         }
 
+    var lastOnlineMode: TranslationMode
+        get() {
+            val saved = TranslationMode.fromPrefValue(
+                prefs.getString(KEY_LAST_ONLINE_MODE, null)
+            )
+            return when {
+                saved != TranslationMode.OFFLINE_MLKIT -> saved
+                geminiApiKey.isNotBlank() -> TranslationMode.ONLINE_GEMINI
+                googleCloudApiKey.isNotBlank() -> TranslationMode.ONLINE_GOOGLE_CLOUD
+                else -> TranslationMode.ONLINE_GEMINI
+            }
+        }
+        set(value) {
+            if (value != TranslationMode.OFFLINE_MLKIT) {
+                prefs.edit().putString(KEY_LAST_ONLINE_MODE, value.prefValue).apply()
+            }
+        }
+
+    fun hasKeyFor(mode: TranslationMode): Boolean = when (mode) {
+        TranslationMode.OFFLINE_MLKIT -> true
+        TranslationMode.ONLINE_GOOGLE_CLOUD -> googleCloudApiKey.isNotBlank()
+        TranslationMode.ONLINE_GEMINI -> geminiApiKey.isNotBlank()
+    }
+
     companion object {
         private const val PREFS_NAME = "manga_live_translate_prefs"
         private const val KEY_SETTLE_DELAY_MS = "settle_delay_ms"
@@ -98,6 +122,7 @@ class AppPreferences(context: Context) {
         private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates"
         private const val KEY_ROTATE_VERTICAL_BUBBLES = "rotate_vertical_bubbles"
         private const val KEY_TRANSLATION_MODE = "translation_mode"
+        private const val KEY_LAST_ONLINE_MODE = "last_online_mode"
         private const val KEY_GOOGLE_CLOUD_API_KEY = "google_cloud_api_key"
         private const val KEY_GEMINI_API_KEY = "gemini_api_key"
         private const val KEY_GEMINI_MODEL = "gemini_model"

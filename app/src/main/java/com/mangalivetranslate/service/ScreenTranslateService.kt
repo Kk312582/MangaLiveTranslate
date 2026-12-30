@@ -36,6 +36,7 @@ import com.mangalivetranslate.core.JapaneseOcrEngine
 import com.mangalivetranslate.core.OfflineGlossaryStore
 import com.mangalivetranslate.core.TextRect
 import com.mangalivetranslate.core.TranslationEngine
+import com.mangalivetranslate.core.TranslationMode
 import com.mangalivetranslate.overlay.BubbleOverlayView
 import com.mangalivetranslate.overlay.FloatingPillView
 import com.mangalivetranslate.overlay.TranslatedBubble
@@ -143,6 +144,7 @@ class ScreenTranslateService : Service(), FloatingPillView.Listener {
             ACTION_REFRESH_SETTINGS -> {
                 overlayView?.setStyle(prefs.bubbleStyle)
                 overlayView?.setRotateVerticalBubbles(prefs.rotateVerticalBubbles)
+                pillView?.updateOnlineModeState(prefs.translationMode != TranslationMode.OFFLINE_MLKIT)
                 return START_STICKY
             }
             ACTION_START -> {
@@ -190,6 +192,43 @@ class ScreenTranslateService : Service(), FloatingPillView.Listener {
                 if (userOverlaysVisible) FloatingPillView.PillStatus.IDLE else FloatingPillView.PillStatus.HIDDEN
             )
         } else {
+            manualScanRequested = true
+            triggerImmediateCleanCapture()
+        }
+    }
+
+    override fun onToggleOnlineMode() {
+        val currentlyOnline = prefs.translationMode != TranslationMode.OFFLINE_MLKIT
+        if (currentlyOnline) {
+            prefs.translationMode = TranslationMode.OFFLINE_MLKIT
+            pillView?.updateOnlineModeState(false)
+            Toast.makeText(
+                this,
+                getString(R.string.toast_switched_mode, TranslationMode.OFFLINE_MLKIT.label),
+                Toast.LENGTH_SHORT
+            ).show()
+        } else {
+            val targetOnline = when {
+                prefs.hasKeyFor(prefs.lastOnlineMode) -> prefs.lastOnlineMode
+                prefs.hasKeyFor(TranslationMode.ONLINE_GEMINI) -> TranslationMode.ONLINE_GEMINI
+                prefs.hasKeyFor(TranslationMode.ONLINE_GOOGLE_CLOUD) -> TranslationMode.ONLINE_GOOGLE_CLOUD
+                else -> null
+            }
+            if (targetOnline == null) {
+                Toast.makeText(this, R.string.toast_add_key_first, Toast.LENGTH_LONG).show()
+                return
+            }
+            prefs.lastOnlineMode = targetOnline
+            prefs.translationMode = targetOnline
+            pillView?.updateOnlineModeState(true)
+            Toast.makeText(
+                this,
+                getString(R.string.toast_switched_mode, targetOnline.label),
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+
+        if (userOverlaysVisible) {
             manualScanRequested = true
             triggerImmediateCleanCapture()
         }
@@ -375,6 +414,7 @@ class ScreenTranslateService : Service(), FloatingPillView.Listener {
         if (pillView == null) {
             val pill = FloatingPillView(this, this).apply {
                 updateAutoState(autoTranslateEnabled)
+                updateOnlineModeState(prefs.translationMode != TranslationMode.OFFLINE_MLKIT)
                 updateVisibilityState(userOverlaysVisible)
                 updateStatus(FloatingPillView.PillStatus.IDLE)
             }
@@ -387,7 +427,7 @@ class ScreenTranslateService : Service(), FloatingPillView.Listener {
                 PixelFormat.TRANSLUCENT
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
-                x = (captureWidth - (210 * resources.displayMetrics.density).toInt()).coerceAtLeast(16)
+                x = (captureWidth - (265 * resources.displayMetrics.density).toInt()).coerceAtLeast(16)
                 y = (captureHeight * 0.16f).toInt().coerceAtLeast(80)
             }
             windowManager.addView(pill, params)
