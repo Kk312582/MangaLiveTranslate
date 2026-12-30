@@ -247,6 +247,13 @@ class MainActivity : AppCompatActivity() {
             prefs.autoTranslateOnStart = isChecked
         }
 
+        // Rotate vertical speech bubbles 90° clockwise (Google Lens manga style)
+        binding.switchRotateVertical.isChecked = prefs.rotateVerticalBubbles
+        binding.switchRotateVertical.setOnCheckedChangeListener { _, isChecked ->
+            prefs.rotateVerticalBubbles = isChecked
+            notifyServiceRefreshSettings()
+        }
+
         // App Updates (GitHub)
         binding.tvCurrentVersion.text = getString(
             R.string.update_current_version,

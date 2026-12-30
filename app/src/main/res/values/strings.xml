@@ -66,6 +66,7 @@
     <string name="sens_medium">Medium</string>
     <string name="sens_high">High</string>
     <string name="label_auto_start">Auto-translate on start</string>
+    <string name="label_rotate_vertical">Rotate vertical bubbles (Lens style)</string>
     <string name="label_allow_cellular">Allow mobile data for model download</string>
 
     <string name="pill_auto_on">AUTO</string>

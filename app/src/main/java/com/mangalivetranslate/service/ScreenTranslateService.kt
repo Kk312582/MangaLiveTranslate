@@ -141,6 +141,7 @@ class ScreenTranslateService : Service(), FloatingPillView.Listener {
             }
             ACTION_REFRESH_SETTINGS -> {
                 overlayView?.setStyle(prefs.bubbleStyle)
+                overlayView?.setRotateVerticalBubbles(prefs.rotateVerticalBubbles)
                 return START_STICKY
             }
             ACTION_START -> {
@@ -347,6 +348,7 @@ class ScreenTranslateService : Service(), FloatingPillView.Listener {
         if (overlayView == null) {
             val view = BubbleOverlayView(this).apply {
                 setStyle(prefs.bubbleStyle)
+                setRotateVerticalBubbles(prefs.rotateVerticalBubbles)
             }
             val params = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,
@@ -359,6 +361,11 @@ class ScreenTranslateService : Service(), FloatingPillView.Listener {
                 PixelFormat.TRANSLUCENT
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
+                alpha = 1.0f
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
             }
             windowManager.addView(view, params)
             overlayView = view
@@ -623,6 +630,7 @@ class ScreenTranslateService : Service(), FloatingPillView.Listener {
 
                 if (userOverlaysVisible) {
                     overlayView?.setStyle(prefs.bubbleStyle)
+                    overlayView?.setRotateVerticalBubbles(prefs.rotateVerticalBubbles)
                     overlayView?.setBubbles(translatedBubbles)
                     overlayView?.visibility = View.VISIBLE
                     overlayView?.post {

@@ -49,6 +49,12 @@ class AppPreferences(context: Context) {
             prefs.edit().putBoolean(KEY_AUTO_CHECK_UPDATES, value).apply()
         }
 
+    var rotateVerticalBubbles: Boolean
+        get() = prefs.getBoolean(KEY_ROTATE_VERTICAL_BUBBLES, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_ROTATE_VERTICAL_BUBBLES, value).apply()
+        }
+
     companion object {
         private const val PREFS_NAME = "manga_live_translate_prefs"
         private const val KEY_SETTLE_DELAY_MS = "settle_delay_ms"
@@ -57,6 +63,7 @@ class AppPreferences(context: Context) {
         private const val KEY_ALLOW_CELLULAR = "allow_cellular_download"
         private const val KEY_AUTO_TRANSLATE_ON_START = "auto_translate_on_start"
         private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates"
+        private const val KEY_ROTATE_VERTICAL_BUBBLES = "rotate_vertical_bubbles"
 
         const val MIN_SETTLE_DELAY_MS = 250L
         const val MAX_SETTLE_DELAY_MS = 1000L

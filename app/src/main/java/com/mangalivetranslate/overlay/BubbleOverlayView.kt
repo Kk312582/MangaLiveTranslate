@@ -26,18 +26,19 @@ data class TranslatedBubble(
 )
 
 /**
- * Full-screen non-touchable overlay that draws auto-sizing English manga bubbles tightly over
- * only the regions where Japanese text was actually written.
- *
- * Each [RenderedBubble] holds its own immutable [StaticLayout] built with a dedicated [TextPaint]
- * snapshot so font sizes never leak across bubbles during drawing.
+ * Full-screen non-touchable overlay that renders Google Lens-style manga translation bubbles:
+ * - Solid opaque white background (no raw Japanese bleeding through) with clean borderless pill look
+ *   in [BubbleStyle.WHITE_MANGA] mode (or crisp smoky fill in [BubbleStyle.DARK_TRANSLUCENT]).
+ * - Rotates English text 90° clockwise inside tall vertical speech bubbles so text runs smoothly
+ *   along the bubble's long axis instead of cramming horizontally across artwork/faces.
+ * - Each [RenderedBubble] holds an immutable [StaticLayout] with its own [TextPaint] snapshot.
  */
 class BubbleOverlayView(context: Context) : View(context) {
 
     private data class RenderedBubble(
         val rect: RectF,
         val layout: StaticLayout,
-        val textStartY: Float,
+        val rotated90Clockwise: Boolean,
         val padX: Float,
         val padY: Float,
         val cornerRadius: Float
@@ -46,37 +47,46 @@ class BubbleOverlayView(context: Context) : View(context) {
     private var bubbles: List<TranslatedBubble> = emptyList()
     private var renderedBubbles: List<RenderedBubble> = emptyList()
     private var bubbleStyle: BubbleStyle = BubbleStyle.WHITE_MANGA
+    private var rotateVerticalBubbles: Boolean = true
     private var overlaysVisible: Boolean = true
     private var lastLayoutWidth: Int = 0
     private var lastLayoutHeight: Int = 0
 
     private val density = resources.displayMetrics.density
-    private val minTextSizePx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 7.5f, resources.displayMetrics)
+    private val minTextSizePx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 8f, resources.displayMetrics)
     private val maxTextSizePx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 15.5f, resources.displayMetrics)
-    private val tightPadX = 5f * density
-    private val tightPadY = 3f * density
-    private val screenMargin = 6f * density
-    private val minVerticalBubbleGapPx = 3f * density
+    private val padAlongShortAxis = 5f * density
+    private val padAlongLongAxis = 7f * density
+    private val screenMargin = 5f * density
+    private val minBubbleGapPx = 3f * density
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
     }
 
-    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 1f * density
+        strokeWidth = 0.8f * density
+    }
+
+    // Subtle elevation halo for borderless white Lens-style pills on dark/halftone backgrounds.
+    private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.argb(38, 0, 0, 0)
     }
 
     private val baseTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
     }
 
     private val clipPath = Path()
+    private val shadowRect = RectF()
     private val screenLocation = IntArray(2)
 
     init {
         isClickable = false
         isFocusable = false
+        alpha = 1.0f
         setWillNotDraw(false)
         applyStylePaints()
     }
@@ -85,6 +95,15 @@ class BubbleOverlayView(context: Context) : View(context) {
         if (bubbleStyle == style) return
         bubbleStyle = style
         applyStylePaints()
+        if (bubbles.isNotEmpty() && width > 0 && height > 0) {
+            rebuildLayouts(width, height)
+        }
+        invalidate()
+    }
+
+    fun setRotateVerticalBubbles(enabled: Boolean) {
+        if (rotateVerticalBubbles == enabled) return
+        rotateVerticalBubbles = enabled
         if (bubbles.isNotEmpty() && width > 0 && height > 0) {
             rebuildLayouts(width, height)
         }
@@ -144,16 +163,45 @@ class BubbleOverlayView(context: Context) : View(context) {
         if (!overlaysVisible || renderedBubbles.isEmpty()) return
 
         for (item in renderedBubbles) {
-            canvas.drawRoundRect(item.rect, item.cornerRadius, item.cornerRadius, fillPaint)
-            canvas.drawRoundRect(item.rect, item.cornerRadius, item.cornerRadius, strokePaint)
+            // Very soft drop shadow on white Lens-style pills instead of a heavy dark box border.
+            if (bubbleStyle == BubbleStyle.WHITE_MANGA) {
+                shadowRect.set(
+                    item.rect.left,
+                    item.rect.top + 1f * density,
+                    item.rect.right,
+                    item.rect.bottom + 1.5f * density
+                )
+                canvas.drawRoundRect(shadowRect, item.cornerRadius, item.cornerRadius, shadowPaint)
+            }
 
-            // Clip text strictly inside the bubble rounded rect so nothing can ever bleed out.
+            canvas.drawRoundRect(item.rect, item.cornerRadius, item.cornerRadius, fillPaint)
+            if (borderPaint.alpha > 0) {
+                canvas.drawRoundRect(item.rect, item.cornerRadius, item.cornerRadius, borderPaint)
+            }
+
+            // Clip strictly inside the rounded pill so text can never leak outside.
             canvas.save()
             clipPath.reset()
             clipPath.addRoundRect(item.rect, item.cornerRadius, item.cornerRadius, Path.Direction.CW)
             canvas.clipPath(clipPath)
-            canvas.translate(item.rect.left + item.padX, item.textStartY)
-            item.layout.draw(canvas)
+
+            if (item.rotated90Clockwise) {
+                // Rotate 90° clockwise around the bubble center (exact Google Lens manga style).
+                // In rotated coordinates: +X goes downward along the bubble height,
+                // and +Y goes leftward across the bubble width.
+                canvas.translate(item.rect.centerX(), item.rect.centerY())
+                canvas.rotate(90f)
+                val drawX = -item.layout.width / 2f
+                val drawY = -item.layout.height / 2f
+                canvas.translate(drawX, drawY)
+                item.layout.draw(canvas)
+            } else {
+                val drawX = item.rect.left + item.padX
+                val drawY = item.rect.top + (item.rect.height() - item.layout.height) / 2f
+                canvas.translate(drawX, drawY)
+                item.layout.draw(canvas)
+            }
+
             canvas.restore()
         }
     }
@@ -161,14 +209,18 @@ class BubbleOverlayView(context: Context) : View(context) {
     private fun applyStylePaints() {
         when (bubbleStyle) {
             BubbleStyle.WHITE_MANGA -> {
-                fillPaint.color = Color.argb(248, 255, 255, 255)
-                strokePaint.color = Color.argb(170, 32, 32, 36)
-                baseTextPaint.color = Color.rgb(18, 18, 22)
+                // 100% solid pure white (alpha 255) — completely masks raw Japanese ink underneath.
+                fillPaint.color = Color.argb(255, 255, 255, 255)
+                // Borderless Google Lens look with soft shadow halo drawn above.
+                borderPaint.color = Color.argb(26, 0, 0, 0)
+                baseTextPaint.color = Color.rgb(22, 22, 26)
+                baseTextPaint.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
             }
             BubbleStyle.DARK_TRANSLUCENT -> {
-                fillPaint.color = Color.argb(228, 14, 16, 22)
-                strokePaint.color = Color.argb(65, 235, 240, 255)
+                fillPaint.color = Color.argb(242, 16, 18, 24)
+                borderPaint.color = Color.argb(60, 235, 240, 255)
                 baseTextPaint.color = Color.rgb(248, 250, 252)
+                baseTextPaint.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
             }
         }
     }
@@ -185,12 +237,12 @@ class BubbleOverlayView(context: Context) : View(context) {
         val offsetX = screenLocation[0].toFloat()
         val offsetY = screenLocation[1].toFloat()
 
-        // Step 1: Compute tight text-hugging rectangles around where Japanese was actually written.
         val validBubbles = bubbles.filter { it.englishText.trim().isNotEmpty() }
         val baseRects = validBubbles.map { bubble ->
+            val shouldRotate = shouldRotateVertical(bubble)
             computeTightBubbleRect(
                 src = bubble.sourceBox,
-                isVerticalSource = bubble.isVerticalSource,
+                rotateVertical = shouldRotate,
                 offsetX = offsetX,
                 offsetY = offsetY,
                 maxWidth = viewWidth.toFloat(),
@@ -198,74 +250,107 @@ class BubbleOverlayView(context: Context) : View(context) {
             )
         }
 
-        // Step 2: Clamp slight horizontal expansion so adjacent bubbles don't cover each other.
         val adjustedRects = resolveHorizontalOverlaps(baseRects, viewWidth.toFloat())
 
-        // Step 3: Fit each bubble's StaticLayout with its OWN TextPaint snapshot so sizes never leak.
         val result = ArrayList<RenderedBubble>(validBubbles.size)
         for (i in validBubbles.indices) {
-            val text = validBubbles[i].englishText.trim()
+            val bubble = validBubbles[i]
+            val text = bubble.englishText.trim()
             val rect = adjustedRects[i]
+            val rotate = shouldRotateVertical(bubble) && rect.height() > rect.width() * 1.25f
 
-            val padX = tightPadX.coerceAtMost(rect.width() * 0.10f)
-            val padY = tightPadY.coerceAtMost(rect.height() * 0.10f)
-            val innerW = (rect.width() - padX * 2f).toInt().coerceAtLeast(18)
-            val innerH = (rect.height() - padY * 2f).toInt().coerceAtLeast(14)
+            if (rotate) {
+                // Inside 90° clockwise rotated space:
+                // text flow width maps to rect.height(), wrapped line stack height maps to rect.width().
+                val padLong = padAlongLongAxis.coerceAtMost(rect.height() * 0.08f)
+                val padShort = padAlongShortAxis.coerceAtMost(rect.width() * 0.12f)
+                val flowWidth = (rect.height() - padLong * 2f).toInt().coerceAtLeast(24)
+                val maxStackHeight = (rect.width() - padShort * 2f).toInt().coerceAtLeast(16)
 
-            val layout = fitStaticLayout(text, innerW, innerH)
-            val textStartY = rect.top + (rect.height() - layout.height) / 2f
-            val cornerRadius = min(rect.width(), rect.height()).coerceAtMost(36f * density) * 0.20f
+                val layout = fitStaticLayout(text, flowWidth, maxStackHeight)
+                val cornerRadius = min(rect.width(), rect.height()).coerceAtMost(28f * density) * 0.24f
 
-            result.add(
-                RenderedBubble(
-                    rect = rect,
-                    layout = layout,
-                    textStartY = textStartY.coerceAtLeast(rect.top + padY * 0.4f),
-                    padX = padX,
-                    padY = padY,
-                    cornerRadius = cornerRadius.coerceIn(5f * density, 12f * density)
+                result.add(
+                    RenderedBubble(
+                        rect = rect,
+                        layout = layout,
+                        rotated90Clockwise = true,
+                        padX = padShort,
+                        padY = padLong,
+                        cornerRadius = cornerRadius.coerceIn(5f * density, 10f * density)
+                    )
                 )
-            )
+            } else {
+                val padX = padAlongLongAxis.coerceAtMost(rect.width() * 0.10f)
+                val padY = padAlongShortAxis.coerceAtMost(rect.height() * 0.12f)
+                val innerW = (rect.width() - padX * 2f).toInt().coerceAtLeast(20)
+                val innerH = (rect.height() - padY * 2f).toInt().coerceAtLeast(14)
+
+                val layout = fitStaticLayout(text, innerW, innerH)
+                val cornerRadius = min(rect.width(), rect.height()).coerceAtMost(28f * density) * 0.24f
+
+                result.add(
+                    RenderedBubble(
+                        rect = rect,
+                        layout = layout,
+                        rotated90Clockwise = false,
+                        padX = padX,
+                        padY = padY,
+                        cornerRadius = cornerRadius.coerceIn(5f * density, 10f * density)
+                    )
+                )
+            }
         }
         renderedBubbles = result
     }
 
+    private fun shouldRotateVertical(bubble: TranslatedBubble): Boolean {
+        if (!rotateVerticalBubbles) return false
+        val w = bubble.sourceBox.width.toFloat()
+        val h = bubble.sourceBox.height.toFloat()
+        return bubble.isVerticalSource && h > w * 1.40f
+    }
+
     /**
-     * Hugs the exact written Japanese bounds tightly with minimal padding.
+     * Hugs ONLY where Japanese text was actually written with clean tight padding.
      *
-     * Only ultra-narrow vertical strips get a gentle width nudge (up to ~1.35x source width,
-     * capped at 32% of screen width) so English letters stay readable without covering artwork.
+     * Because tall vertical bubbles rotate text 90° clockwise, they stay slender and never need
+     * to balloon sideways over artwork or characters' faces!
      */
     private fun computeTightBubbleRect(
         src: TextRect,
-        isVerticalSource: Boolean,
+        rotateVertical: Boolean,
         offsetX: Float,
         offsetY: Float,
         maxWidth: Float,
         maxHeight: Float
     ): RectF {
-        var left = src.left - offsetX - tightPadX
-        var top = src.top - offsetY - tightPadY
-        var right = src.right - offsetX + tightPadX
-        var bottom = src.bottom - offsetY + tightPadY
+        val px = if (rotateVertical) padAlongShortAxis else padAlongLongAxis
+        val py = if (rotateVertical) padAlongLongAxis else padAlongShortAxis
 
-        val rawW = (right - left).coerceAtLeast(24f)
+        var left = src.left - offsetX - px
+        var top = src.top - offsetY - py
+        var right = src.right - offsetX + px
+        var bottom = src.bottom - offsetY + py
+
+        val rawW = (right - left).coerceAtLeast(20f)
         val rawH = (bottom - top).coerceAtLeast(20f)
 
-        // Minimal readability floor for ultra-thin vertical single columns only.
-        if (isVerticalSource) {
-            val minWidthForVertical = (48f * density).coerceAtMost(maxWidth * 0.30f)
-            val targetW = max(rawW, min(rawW * 1.35f, maxWidth * 0.32f))
-                .coerceAtLeast(minWidthForVertical)
-                .coerceAtMost(maxWidth - screenMargin * 2f)
-            if (targetW > rawW) {
-                val centerX = (left + right) / 2f
-                left = centerX - targetW / 2f
-                right = centerX + targetW / 2f
+        // Ensure ultra-thin 1-column vertical text still holds at least 1 readable line of rotated English.
+        if (rotateVertical) {
+            val minRotatedThickness = 26f * density
+            if (rawW < minRotatedThickness) {
+                val cx = (left + right) / 2f
+                left = cx - minRotatedThickness / 2f
+                right = cx + minRotatedThickness / 2f
             }
+        } else if (rawH < 24f * density) {
+            val cy = (top + bottom) / 2f
+            top = cy - 12f * density
+            bottom = cy + 12f * density
         }
 
-        // Strict screen-bounds clamping on BOTH axes.
+        // Strict screen-bounds clamping on both axes.
         if (left < screenMargin) {
             right += (screenMargin - left)
             left = screenMargin
@@ -274,8 +359,8 @@ class BubbleOverlayView(context: Context) : View(context) {
             left -= (right - (maxWidth - screenMargin))
             right = maxWidth - screenMargin
         }
-        left = left.coerceIn(screenMargin, (maxWidth - screenMargin - 24f).coerceAtLeast(screenMargin))
-        right = right.coerceIn(left + 24f, (maxWidth - screenMargin).coerceAtLeast(left + 24f))
+        left = left.coerceIn(screenMargin, (maxWidth - screenMargin - 20f).coerceAtLeast(screenMargin))
+        right = right.coerceIn(left + 20f, (maxWidth - screenMargin).coerceAtLeast(left + 20f))
 
         if (top < screenMargin) {
             bottom += (screenMargin - top)
@@ -291,10 +376,6 @@ class BubbleOverlayView(context: Context) : View(context) {
         return RectF(left, top, right, bottom)
     }
 
-    /**
-     * Prevents expanded neighboring bubbles on the same vertical band from overlapping each other
-     * by splitting any shared overlap region cleanly down the midpoint.
-     */
     private fun resolveHorizontalOverlaps(rects: List<RectF>, maxWidth: Float): List<RectF> {
         if (rects.size <= 1) return rects
         val copies = rects.map { RectF(it) }
@@ -310,14 +391,13 @@ class BubbleOverlayView(context: Context) : View(context) {
                 val hOverlap = min(a.right, b.right) - max(a.left, b.left)
                 if (hOverlap <= 0f) continue
 
-                // Split overlap down the midpoint horizontally so both stay side-by-side.
                 val aIsLeft = a.centerX() <= b.centerX()
                 val leftRect = if (aIsLeft) a else b
                 val rightRect = if (aIsLeft) b else a
 
                 val mid = (leftRect.right + rightRect.left) / 2f
-                val halfGap = minVerticalBubbleGapPx / 2f
-                val minWidth = 28f * density
+                val halfGap = minBubbleGapPx / 2f
+                val minWidth = 22f * density
 
                 val newLeftRight = (mid - halfGap).coerceAtLeast(leftRect.left + minWidth)
                 val newRightLeft = (mid + halfGap).coerceAtMost(rightRect.right - minWidth)
@@ -360,10 +440,19 @@ class BubbleOverlayView(context: Context) : View(context) {
         val paintSnapshot = TextPaint(baseTextPaint).apply {
             textSize = textSizePx
         }
-        return StaticLayout.Builder.obtain(text, 0, text.length, paintSnapshot, widthPx)
+        val probe = StaticLayout.Builder.obtain(text, 0, text.length, paintSnapshot, widthPx)
             .setAlignment(Layout.Alignment.ALIGN_CENTER)
             .setIncludePad(false)
-            .setLineSpacing(0f, 1.03f)
+            .setLineSpacing(0f, 1.06f)
+            .build()
+
+        // Match Google Lens style: centered for crisp single-line bubbles, clean left-aligned for multi-line.
+        if (probe.lineCount <= 1) return probe
+
+        return StaticLayout.Builder.obtain(text, 0, text.length, paintSnapshot, widthPx)
+            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+            .setIncludePad(false)
+            .setLineSpacing(0f, 1.06f)
             .build()
     }
 
