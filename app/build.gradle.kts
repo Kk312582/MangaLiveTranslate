@@ -13,10 +13,31 @@ android {
         applicationId = "com.mangalivetranslate"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.2.1"
+        versionCode = 5
+        versionName = "1.2.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    val ciKeystorePath = System.getenv("DEBUG_KEYSTORE_PATH")
+    val ciKeystorePassword = System.getenv("DEBUG_KEYSTORE_PASSWORD")
+    val ciKeyAlias = System.getenv("DEBUG_KEY_ALIAS")
+    val ciKeyPassword = System.getenv("DEBUG_KEY_PASSWORD")
+
+    signingConfigs {
+        getByName("debug") {
+            if (!ciKeystorePath.isNullOrBlank() &&
+                !ciKeystorePassword.isNullOrBlank() &&
+                !ciKeyAlias.isNullOrBlank() &&
+                !ciKeyPassword.isNullOrBlank() &&
+                file(ciKeystorePath).exists()
+            ) {
+                storeFile = file(ciKeystorePath)
+                storePassword = ciKeystorePassword
+                keyAlias = ciKeyAlias
+                keyPassword = ciKeyPassword
+            }
+        }
     }
 
     buildTypes {
@@ -30,6 +51,7 @@ android {
         debug {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 

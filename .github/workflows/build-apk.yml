@@ -39,11 +39,38 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Decode persistent debug keystore
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+            KEYSTORE_PATH="$RUNNER_TEMP/persistent-debug.jks"
+            echo "$DEBUG_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+            echo "DEBUG_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+            echo "Decoded persistent keystore."
+          else
+            echo "No DEBUG_KEYSTORE_BASE64 secret found; using ephemeral debug keystore."
+          fi
+
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
       - name: Run unit tests and assemble debug APK
+        env:
+          DEBUG_KEYSTORE_PASSWORD: ${{ secrets.DEBUG_KEYSTORE_PASSWORD }}
+          DEBUG_KEY_ALIAS: ${{ secrets.DEBUG_KEY_ALIAS }}
+          DEBUG_KEY_PASSWORD: ${{ secrets.DEBUG_KEY_PASSWORD }}
         run: ./gradlew testDebugUnitTest assembleDebug --stacktrace
+
+      - name: Verify APK signing certificate fingerprint
+        run: |
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          APKSIGNER="$SDK_ROOT/build-tools/35.0.0/apksigner"
+          "$APKSIGNER" verify --print-certs app/build/outputs/apk/debug/app-debug.apk | head -n 5
+
+      - name: Remove temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/persistent-debug.jks"
 
       - name: Upload app-debug.apk artifact
         uses: actions/upload-artifact@v4
@@ -63,7 +90,7 @@ jobs:
           gh release delete "$TAG" --yes 2>/dev/null || true
           git tag -f "$TAG"
           git push -f origin "$TAG"
-          NOTES="$(printf 'versionCode: %s\nversionName: %s\ncommit: %s\n\nDirect APK download (no unzipping or login required). Also detected automatically by the in-app updater.' "$VER_CODE" "$VER_NAME" "${GITHUB_SHA::7}")"
+          NOTES="$(printf 'versionCode: %s\nversionName: %s\ncommit: %s\n\nSigned with a persistent keystore so future in-app auto-updates install cleanly in place without conflicts.\n(If upgrading from v1.2.0 or earlier, uninstall once before installing v1.2.2+.)' "$VER_CODE" "$VER_NAME" "${GITHUB_SHA::7}")"
           gh release create "$TAG" app/build/outputs/apk/debug/app-debug.apk \
             --title "MangaLiveTranslate v${VER_NAME} (build ${VER_CODE})" \
             --notes "$NOTES" \
