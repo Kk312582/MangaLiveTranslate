@@ -17,12 +17,43 @@ class MangaTextProcessorTest {
             OcrBlock("12", TextRect(10, 10, 40, 30)),
             OcrBlock("BOOM!", TextRect(50, 10, 140, 40)),
             OcrBlock("…！？", TextRect(150, 10, 200, 40)),
+            OcrBlock("06:23 P 漢", TextRect(10, 10, 120, 40)),
             OcrBlock("こんにちは", TextRect(200, 100, 320, 140))
         )
 
         val result = MangaTextProcessor.process(blocks)
         assertEquals(1, result.size)
         assertEquals("こんにちは", result[0].japaneseText)
+    }
+
+    @Test
+    fun stripsNarrowFuriganaColumnsBesideMainDialogue() {
+        val mainColumn = OcrLine("先生を", TextRect(100, 100, 146, 300))       // width 46
+        val furiganaColumn = OcrLine("せんせい", TextRect(152, 105, 174, 240))  // width 22 (< 0.62 * 46)
+        val block = OcrBlock(
+            text = "先生をせんせい",
+            box = TextRect(100, 100, 174, 300),
+            lines = listOf(furiganaColumn, mainColumn)
+        )
+
+        val result = MangaTextProcessor.process(listOf(block))
+        assertEquals(1, result.size)
+        assertEquals("先生を", result[0].japaneseText)
+    }
+
+    @Test
+    fun keepsDialogueBubbleSeparateFromLargeSfx() {
+        // Normal speech line (width 28) vs much larger scream/SFX below (width 64)
+        val speechLine = OcrLine("アイツは", TextRect(100, 100, 128, 220))
+        val bigSfx = OcrLine("ああああ", TextRect(90, 245, 154, 420))
+        val result = MangaTextProcessor.process(
+            listOf(
+                OcrBlock(speechLine.text, speechLine.box, listOf(speechLine)),
+                OcrBlock(bigSfx.text, bigSfx.box, listOf(bigSfx))
+            )
+        )
+
+        assertEquals(2, result.size)
     }
 
     @Test
@@ -56,7 +87,6 @@ class MangaTextProcessorTest {
 
         val result = MangaTextProcessor.process(listOf(bubbleLeft, bubbleRight))
         assertEquals(2, result.size)
-        // Manga reading order: right bubble before left bubble on the same vertical band
         assertEquals("行くぞ", result[0].japaneseText)
         assertEquals("待って", result[1].japaneseText)
     }
@@ -78,7 +108,8 @@ class MangaTextProcessorTest {
     }
 
     @Test
-    fun cleansWhitespaceAndEdgeArtifacts() {
+    fun cleansWhitespaceIsolatedAsciiAndEdgeArtifacts() {
         assertEquals("ありがとう", MangaTextProcessor.cleanText(" | あ り が と う ・ "))
+        assertEquals("あのイカ野郎が", MangaTextProcessor.cleanText("あのイカS野郎が^|"))
     }
 }

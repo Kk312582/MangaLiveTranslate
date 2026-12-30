@@ -43,6 +43,12 @@ class AppPreferences(context: Context) {
             prefs.edit().putBoolean(KEY_AUTO_TRANSLATE_ON_START, value).apply()
         }
 
+    var autoCheckUpdates: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_CHECK_UPDATES, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_AUTO_CHECK_UPDATES, value).apply()
+        }
+
     companion object {
         private const val PREFS_NAME = "manga_live_translate_prefs"
         private const val KEY_SETTLE_DELAY_MS = "settle_delay_ms"
@@ -50,6 +56,7 @@ class AppPreferences(context: Context) {
         private const val KEY_SCROLL_SENSITIVITY = "scroll_sensitivity"
         private const val KEY_ALLOW_CELLULAR = "allow_cellular_download"
         private const val KEY_AUTO_TRANSLATE_ON_START = "auto_translate_on_start"
+        private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates"
 
         const val MIN_SETTLE_DELAY_MS = 250L
         const val MAX_SETTLE_DELAY_MS = 1000L

@@ -45,6 +45,17 @@
     <string name="error_glossary_import">Could not import JSON file.</string>
     <string name="error_glossary_export">Could not export JSON file.</string>
 
+    <string name="section_updates">App Updates (GitHub)</string>
+    <string name="update_current_version">Installed: v%1$s (build %2$d)</string>
+    <string name="update_checking">Checking GitHub releases…</string>
+    <string name="update_up_to_date">Up to date</string>
+    <string name="update_available">Update available: v%1$s (build %2$s)</string>
+    <string name="update_downloading">Downloading update…</string>
+    <string name="update_install_permission">Allow “Install unknown apps” once to install the update.</string>
+    <string name="btn_check_updates">Check Updates</string>
+    <string name="btn_update_now">Update Now</string>
+    <string name="label_auto_check_updates">Auto-check for updates on launch</string>
+
     <string name="label_settle_delay">Scroll pause delay</string>
     <string name="label_ms_value">%1$d ms</string>
     <string name="label_bubble_style">Bubble overlay style</string>

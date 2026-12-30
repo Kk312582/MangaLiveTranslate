@@ -19,8 +19,10 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.mangalivetranslate.BuildConfig
 import com.mangalivetranslate.R
 import com.mangalivetranslate.core.AppPreferences
+import com.mangalivetranslate.core.AppUpdater
 import com.mangalivetranslate.core.BubbleStyle
 import com.mangalivetranslate.core.MlKitTranslationEngine
 import com.mangalivetranslate.core.ModelDownloadDiagnostics
@@ -46,6 +48,24 @@ class MainActivity : AppCompatActivity() {
     private var modelReady = false
     private var isDownloadingModel = false
     private var downloadJob: Job? = null
+    private var availableRelease: AppUpdater.ReleaseInfo? = null
+    private var isDownloadingUpdate = false
+    private var pendingUpdateApk: File? = null
+
+    private val unknownSourcesLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            val apk = pendingUpdateApk
+            if (apk != null && apk.exists() && AppUpdater.canRequestPackageInstalls(this)) {
+                pendingUpdateApk = null
+                AppUpdater.launchApkInstaller(this, apk).onFailure { err ->
+                    Toast.makeText(
+                        this,
+                        err.localizedMessage ?: "Unable to open installer",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
 
     private val overlayPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -103,6 +123,9 @@ class MainActivity : AppCompatActivity() {
         updateGlossaryUi()
         observeServiceState()
         checkOfflineModelStatus()
+        if (prefs.autoCheckUpdates) {
+            checkForAppUpdates(silentIfUpToDate = true)
+        }
     }
 
     override fun onResume() {
@@ -222,6 +245,28 @@ class MainActivity : AppCompatActivity() {
         binding.switchAutoStart.isChecked = prefs.autoTranslateOnStart
         binding.switchAutoStart.setOnCheckedChangeListener { _, isChecked ->
             prefs.autoTranslateOnStart = isChecked
+        }
+
+        // App Updates (GitHub)
+        binding.tvCurrentVersion.text = getString(
+            R.string.update_current_version,
+            BuildConfig.VERSION_NAME.substringBefore("-"),
+            BuildConfig.VERSION_CODE
+        )
+        binding.switchAutoCheckUpdates.isChecked = prefs.autoCheckUpdates
+        binding.switchAutoCheckUpdates.setOnCheckedChangeListener { _, isChecked ->
+            prefs.autoCheckUpdates = isChecked
+        }
+        binding.btnCheckUpdates.setOnClickListener {
+            if (!isDownloadingUpdate) {
+                checkForAppUpdates(silentIfUpToDate = false)
+            }
+        }
+        binding.btnUpdateNow.setOnClickListener {
+            val release = availableRelease ?: return@setOnClickListener
+            if (!isDownloadingUpdate) {
+                downloadAndInstallUpdate(release)
+            }
         }
 
         // Main Start / Stop button
@@ -550,6 +595,131 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, R.string.warning_model_missing, Toast.LENGTH_LONG).show()
         }
         mediaProjectionLauncher.launch(projectionManager.createScreenCaptureIntent())
+    }
+
+    private fun checkForAppUpdates(silentIfUpToDate: Boolean) {
+        if (!silentIfUpToDate) {
+            binding.tvUpdateStatus.text = getString(R.string.update_checking)
+            binding.tvUpdateStatus.setTextColor(ContextCompat.getColor(this, R.color.accent_blue))
+        }
+        binding.btnCheckUpdates.isEnabled = false
+
+        lifecycleScope.launch {
+            val result = AppUpdater.checkForUpdate(
+                currentVersionCode = BuildConfig.VERSION_CODE,
+                currentVersionName = BuildConfig.VERSION_NAME
+            )
+            binding.btnCheckUpdates.isEnabled = true
+
+            when (result) {
+                is AppUpdater.CheckResult.UpdateAvailable -> {
+                    availableRelease = result.release
+                    binding.tvUpdateStatus.text = getString(
+                        R.string.update_available,
+                        result.release.versionName,
+                        result.release.versionCode?.toString() ?: result.release.tagName
+                    )
+                    binding.tvUpdateStatus.setTextColor(
+                        ContextCompat.getColor(this@MainActivity, R.color.accent_emerald)
+                    )
+                    binding.btnUpdateNow.visibility = View.VISIBLE
+                }
+                is AppUpdater.CheckResult.UpToDate -> {
+                    availableRelease = null
+                    binding.btnUpdateNow.visibility = View.GONE
+                    binding.tvUpdateStatus.text = getString(R.string.update_up_to_date)
+                    binding.tvUpdateStatus.setTextColor(
+                        ContextCompat.getColor(this@MainActivity, R.color.text_secondary)
+                    )
+                    if (!silentIfUpToDate) {
+                        Toast.makeText(
+                            this@MainActivity,
+                            R.string.update_up_to_date,
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+                is AppUpdater.CheckResult.Error -> {
+                    if (!silentIfUpToDate) {
+                        binding.tvUpdateStatus.text = result.message
+                        binding.tvUpdateStatus.setTextColor(
+                            ContextCompat.getColor(this@MainActivity, R.color.accent_amber)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun downloadAndInstallUpdate(release: AppUpdater.ReleaseInfo) {
+        isDownloadingUpdate = true
+        binding.btnCheckUpdates.isEnabled = false
+        binding.btnUpdateNow.isEnabled = false
+        binding.progressUpdate.visibility = View.VISIBLE
+        binding.progressUpdate.isIndeterminate = true
+        binding.tvUpdateStatus.text = getString(R.string.update_downloading)
+        binding.tvUpdateStatus.setTextColor(ContextCompat.getColor(this, R.color.accent_blue))
+
+        lifecycleScope.launch {
+            val result = AppUpdater.downloadApk(
+                context = applicationContext,
+                release = release,
+                onProgress = { downloaded, total, pct ->
+                    runOnUiThread {
+                        if (!isDownloadingUpdate) return@runOnUiThread
+                        val dlText = ModelDownloadDiagnostics.formatBytesMb(downloaded)
+                        val msg = if (total > 0L && pct != null) {
+                            "Downloading update… $dlText / ${ModelDownloadDiagnostics.formatBytesMb(total)} ($pct%)"
+                        } else {
+                            "Downloading update… $dlText"
+                        }
+                        binding.tvUpdateStatus.text = msg
+                        if (pct != null) {
+                            binding.progressUpdate.isIndeterminate = false
+                            binding.progressUpdate.setProgressCompat(pct, true)
+                        }
+                    }
+                }
+            )
+
+            isDownloadingUpdate = false
+            binding.progressUpdate.visibility = View.GONE
+            binding.btnCheckUpdates.isEnabled = true
+            binding.btnUpdateNow.isEnabled = true
+
+            result.onSuccess { apkFile ->
+                binding.tvUpdateStatus.text = "Update ready — launching installer…"
+                binding.tvUpdateStatus.setTextColor(
+                    ContextCompat.getColor(this@MainActivity, R.color.accent_emerald)
+                )
+                if (!AppUpdater.canRequestPackageInstalls(this@MainActivity)) {
+                    pendingUpdateApk = apkFile
+                    Toast.makeText(
+                        this@MainActivity,
+                        R.string.update_install_permission,
+                        Toast.LENGTH_LONG
+                    ).show()
+                    val intent = Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:$packageName")
+                    )
+                    unknownSourcesLauncher.launch(intent)
+                    return@onSuccess
+                }
+                AppUpdater.launchApkInstaller(this@MainActivity, apkFile).onFailure { err ->
+                    Toast.makeText(
+                        this@MainActivity,
+                        err.localizedMessage ?: "Unable to open installer",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }.onFailure { err ->
+                binding.tvUpdateStatus.text = err.localizedMessage ?: "Update download failed"
+                binding.tvUpdateStatus.setTextColor(
+                    ContextCompat.getColor(this@MainActivity, R.color.accent_red)
+                )
+            }
+        }
     }
 
     private fun notifyServiceRefreshSettings() {

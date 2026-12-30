@@ -92,6 +92,8 @@ class ScreenTranslateService : Service(), FloatingPillView.Listener {
 
     private var captureWidth = 0
     private var captureHeight = 0
+    private var captureInsetTopPx = 0
+    private var captureInsetBottomPx = 0
     private var captureDensityDpi = DisplayMetrics.DENSITY_DEFAULT
 
     private var state: CaptureState = CaptureState.HIDDEN
@@ -178,6 +180,7 @@ class ScreenTranslateService : Service(), FloatingPillView.Listener {
         pillView?.updateAutoState(autoTranslateEnabled)
         if (!autoTranslateEnabled) {
             settleJob?.cancel()
+            pillView?.visibility = View.VISIBLE
             if (state == CaptureState.SCROLLING || state == CaptureState.SETTLING) {
                 state = if (userOverlaysVisible) CaptureState.IDLE_DISPLAYING else CaptureState.HIDDEN
             }
@@ -310,17 +313,34 @@ class ScreenTranslateService : Service(), FloatingPillView.Listener {
     private fun readScreenMetrics() {
         val metrics = DisplayMetrics()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val bounds = windowManager.currentWindowMetrics.bounds
+            val windowMetrics = windowManager.currentWindowMetrics
+            val bounds = windowMetrics.bounds
             captureWidth = bounds.width().coerceAtLeast(1)
             captureHeight = bounds.height().coerceAtLeast(1)
             captureDensityDpi = resources.configuration.densityDpi
+
+            val insets = windowMetrics.windowInsets.getInsetsIgnoringVisibility(
+                android.view.WindowInsets.Type.statusBars() or
+                    android.view.WindowInsets.Type.navigationBars() or
+                    android.view.WindowInsets.Type.displayCutout()
+            )
+            captureInsetTopPx = insets.top.coerceAtLeast(0)
+            captureInsetBottomPx = insets.bottom.coerceAtLeast(0)
         } else {
             @Suppress("DEPRECATION")
             windowManager.defaultDisplay.getRealMetrics(metrics)
             captureWidth = metrics.widthPixels.coerceAtLeast(1)
             captureHeight = metrics.heightPixels.coerceAtLeast(1)
             captureDensityDpi = metrics.densityDpi
+
+            captureInsetTopPx = getSystemDimenPx("status_bar_height")
+            captureInsetBottomPx = getSystemDimenPx("navigation_bar_height")
         }
+    }
+
+    private fun getSystemDimenPx(name: String): Int {
+        val resId = resources.getIdentifier(name, "dimen", "android")
+        return if (resId > 0) resources.getDimensionPixelSize(resId) else 0
     }
 
     private fun setupOverlays() {
@@ -517,9 +537,10 @@ class ScreenTranslateService : Service(), FloatingPillView.Listener {
             delay(delayMs)
             if (!autoTranslateEnabled || !userOverlaysVisible) return@launch
             state = CaptureState.SETTLING
-            // Ensure overlays are hidden before capturing the clean raw frame.
+            // Hide both bubble overlay and floating pill briefly so neither blocks OCR.
             hideOverlaysForScroll()
             overlayView?.visibility = View.INVISIBLE
+            pillView?.visibility = View.INVISIBLE
             delay(OVERLAY_HIDE_SETTLE_MS)
             state = CaptureState.CAPTURING
         }
@@ -530,6 +551,7 @@ class ScreenTranslateService : Service(), FloatingPillView.Listener {
         translateJob?.cancel()
         hideOverlaysForScroll()
         overlayView?.visibility = View.INVISIBLE
+        pillView?.visibility = View.INVISIBLE
         pillView?.updateStatus(FloatingPillView.PillStatus.TRANSLATING)
         serviceScope.launch {
             delay(OVERLAY_HIDE_SETTLE_MS)
@@ -538,6 +560,9 @@ class ScreenTranslateService : Service(), FloatingPillView.Listener {
     }
 
     private fun runTranslationPipeline(clean: Bitmap) {
+        // Restore floating pill immediately now that the clean raw frame has been grabbed.
+        pillView?.visibility = View.VISIBLE
+
         if (clean.isRecycled) {
             overlayView?.visibility = View.VISIBLE
             state = CaptureState.IDLE_DISPLAYING
@@ -566,7 +591,11 @@ class ScreenTranslateService : Service(), FloatingPillView.Listener {
         translateJob?.cancel()
         translateJob = serviceScope.launch {
             try {
-                val bubbles = ocrEngine.recognizeBubbles(workBitmap)
+                val bubbles = ocrEngine.recognizeBubbles(
+                    bitmap = workBitmap,
+                    excludeTopPx = captureInsetTopPx,
+                    excludeBottomPx = captureInsetBottomPx
+                )
                 if (bubbles.isEmpty()) {
                     overlayView?.clearBubbles()
                     activeBubbleExclusionRects = emptyList()
